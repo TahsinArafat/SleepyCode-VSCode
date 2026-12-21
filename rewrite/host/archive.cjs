@@ -203,32 +203,35 @@ class Archive{
       await mark(d);await named(d);await fs.rename(d,tomb);await syncDir(root);await purge(tomb);return {cleared:true};
     });}catch(e){return {cleared:false,reason:why(e)};}
   }
-  async show(v){
+  async show(v,{signal,stillCurrent=()=>true,preview:guardedPreview}={}){
+    const active=()=>!signal?.aborted&&stillCurrent();if(!active())return;
     if(this.showing)return;this.showing=true;
     try{
       const enabled=v.workspace.getConfiguration('sleepycoderust').get('archiveHistory',false);
       const status=enabled?'Recording enabled':'Recording off';
       const pages=[null];let pos=0;
       for(;;){
-        let page;try{page=await this.page(pages[pos]);}catch(e){
+        if(!active())return;let page;try{page=await this.page(pages[pos]);}catch(e){
+          if(!active())return;
           if(why(e)!=='damaged')throw e;
           const yes=await v.window.showWarningMessage(reasonText.damaged+' Rebuild only the index from verified records?',{modal:true},'Verify and rebuild index');
-          if(yes!=='Verify and rebuild index')return;await this.repair();pages.splice(1);pos=0;page=await this.page();
+          if(!active()||yes!=='Verify and rebuild index')return;await this.repair();pages.splice(1);pos=0;page=await this.page();
         }
+        if(!active())return;
         if(!page.total){await v.window.showInformationMessage('No messages in the new local archive. '+status+'. Previous-version history is separate.');return;}
         const items=page.entries.map(e=>({label:(e.role==='user'?'You':'SleepyCode')+' · '+new Date(e.at).toLocaleString(),description:preview(e.text),entry:e}));
         if(page.before)items.push({label:'Older messages',dir:'older'});
         if(pos)items.push({label:'Newer messages',dir:'newer'});
-        const chosen=await v.window.showQuickPick(items,{title:'SleepyCode · Local history ('+page.total+' entries)',placeHolder:status+' · Read-only · Select a message to read it. Limit: 32 MiB or 4,096 entries.'});
-        if(!chosen)return;
+        const chosen=await require('./threads.cjs').scopedPicker(v,signal,'showQuickPick',items,{title:'SleepyCode · Local history ('+page.total+' entries)',placeHolder:status+' · Read-only · Select a message to read it. Limit: 32 MiB or 4,096 entries.'});
+        if(!chosen||!active()||!items.includes(chosen))return;
         if(chosen.dir==='older'){pages[++pos]=page.before;continue;}
         if(chosen.dir==='newer'){pos--;continue;}
         if(chosen.entry){
           // A concurrent Clear must not reopen a stale chooser's old contents.
-          const current=await this.page({id:page.id,end:chosen.entry.n});await showEntry(v,current.entries[0]);return;
+          const current=await this.page({id:page.id,end:chosen.entry.n});if(!active())return;if(guardedPreview)await guardedPreview(current.entries[0].text);else await showEntry(v,current.entries[0]);return;
         }
       }
-    }catch(e){await v.window.showWarningMessage(reasonText[why(e)]||reasonText.io);}
+    }catch(e){if(active())await v.window.showWarningMessage(reasonText[why(e)]||reasonText.io);}
     finally{this.showing=false;}
   }
 }

@@ -46,7 +46,7 @@ class FileProposals {
   async review(id){
     this.invalidate();const h=this.h,g=this.group;
     if(!g||id!==g.id||h._disposed||h.job||h.choosing||h.clearing||h.attaching||h.applying||h.historyRun)return;
-    h.applying=true;
+    const epoch=h.historyEpoch;h.applying=true;
     const current=()=>{this.invalidate();return !!(!h._disposed&&!g.abort.signal.aborted&&this.group===g&&h.v.workspace.isTrusted);};
     try{
       let row;
@@ -69,7 +69,7 @@ class FileProposals {
       }
       h.notice=({applied:'Applied the reviewed change to this editor buffer. Use Undo in that editor to revert it. SleepyCode did not save the file.',discarded:'Discarded this proposal; the file was not changed.',stale:'This file or its permission changed. Nothing was applied; start a fresh review for that file.',unchanged:'The proposed and original text are the same. Nothing was applied.',cancelled:'Review cancelled. No edit was applied.',autosave:'This review needs Auto Save off for the file and any active dirty editor. SleepyCode did not change your settings or apply the edit.',unavailable:'Could not safely complete this review. No change was confirmed.'})[status]||'No edit was confirmed.';
     }catch{if(current())h.notice='Could not finish that review. No edit was confirmed.';}
-    finally{h.applying=false;h.post();}
+    finally{if(epoch===h.historyEpoch)h.applying=false;h.post();}
   }
 }
 module.exports={FileProposals};

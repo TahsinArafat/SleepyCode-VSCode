@@ -2,7 +2,7 @@
   "name": "sleepycode-rust-preview",
   "displayName": "SleepyCode (Rust Preview)",
   "description": "A Rust-backed SleepyAI coding assistant with account sign-in, bounded chat and optional per-file edit review.",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "publisher": "TahsinArafat",
   "license": "MIT",
   "engines": {

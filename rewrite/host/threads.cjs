@@ -41,17 +41,25 @@ class ThreadBook {
 const button=(label,action,detail)=>({label,action,detail});
 const metaOk=t=>t && idOk(t.id) && typeof t.name==='string'&&validName(t.name)&&Number.isSafeInteger(t.revision)&&t.revision>=0&&Number.isSafeInteger(t.count)&&t.count>=0;
 const plain=s=>String(s).replace(/\$\(/g,'＄(').replace(/[\r\n\t]+/g,' ');
+// Close native pickers showing private names or excerpts when the sign-in changes.
+async function scopedPicker(v,signal,method,...args){
+  if(signal?.aborted)return;
+  if(typeof v.CancellationTokenSource!=='function')return v.window[method](...args);
+  const c=new v.CancellationTokenSource(),cancel=()=>c.cancel();signal?.addEventListener('abort',cancel,{once:true});
+  try{if(signal?.aborted)return;return await v.window[method](...args,c.token);}
+  finally{signal?.removeEventListener('abort',cancel);c.dispose();}
+}
 async function choose(v,book,active,actions){
-  let cursors=[undefined];
+  const current=actions.stillCurrent||(()=>true),signal=actions.signal;let cursors=[undefined];
   for(;;){
     const cursor=cursors[cursors.length-1];
-    const page=await book.call('list',cursor?{before:cursor}:{});
+    if(!current())return;const page=await book.call('list',cursor?{before:cursor}:{},{signal});if(!current())return;
     if(!Array.isArray(page.threads)||page.threads.length>12||!page.threads.every(metaOk))throw new ThreadError('storage');
     const items=[button('$(add) New named thread…','new','Saved only in this workspace'),button('$(comment) Workspace chat','ordinary',active?'Original bounded conversation':'Current · original bounded conversation')];
     if(active){items.push(button('$(edit) Rename current thread…','rename'),button('$(history) Browse its earlier messages…','history'));if(actions.historyTools)items.push(button('$(search) Search or export the current thread…','historyTools','Local only; does not contact SleepyAI'));}
     for(const t of page.threads)items.push({...button(plain(t.name),'select','#'+t.id+' · '+t.count+' messages'+(active?.id===t.id?' · current':'')),id:t.id});
     if(idOk(page.before))items.push(button('$(arrow-down) More threads','older'));if(cursors.length>1)items.push(button('$(arrow-up) Previous page','newer'));
-    const choice=await v.window.showQuickPick(items,{title:'SleepyCode Rust: Conversations',placeHolder:'Choose a thread or start a new one',matchOnDetail:true});if(!choice)return;
+    const choice=await scopedPicker(v,signal,'showQuickPick',items,{title:'SleepyCode Rust: Conversations',placeHolder:'Choose a thread or start a new one',matchOnDetail:true});if(!choice||!current()||!items.includes(choice))return;
     if(choice.action==='older'){if(cursors.includes(page.before)||cursors.length>=129)throw new ThreadError('storage');cursors.push(page.before);continue;}
     if(choice.action==='newer'){cursors.pop();continue;}
     if(choice.action==='select')return actions.switch(choice.id);
@@ -59,25 +67,25 @@ async function choose(v,book,active,actions){
     if(choice.action==='history')return actions.history();
     if(choice.action==='historyTools')return actions.historyTools?.();
     if(choice.action==='new'||choice.action==='rename'){
-      const rename=choice.action==='rename',name=await v.window.showInputBox({title:rename?'Rename this thread':'New local thread',prompt:rename?'Enter the new display name.':'Give this thread a name. Completed messages will be saved on this extension host, only in this workspace.',value:rename?active.name:'',ignoreFocusOut:true,validateInput:s=>validName(s)?undefined:reason.invalid_name});
-      if(!validName(name))return;
+      const rename=choice.action==='rename',name=await scopedPicker(v,signal,'showInputBox',{title:rename?'Rename this thread':'New local thread',prompt:rename?'Enter the new display name.':'Give this thread a name. Completed messages will be saved on this extension host, only in this workspace.',value:rename?active.name:'',ignoreFocusOut:true,validateInput:s=>validName(s)?undefined:reason.invalid_name});
+      if(!current()||!validName(name))return;
       return rename?actions.rename(name.trim()):actions.create(name.trim());
     }
     return;
   }
 }
-async function browse(v,book,thread,preview){
+async function browse(v,book,thread,preview,{signal,stillCurrent:current=()=>true}={}){
   let cursors=[undefined];
   for(;;){
-    const cursor=cursors[cursors.length-1],page=await book.call('page',{id:thread.id,...(cursor?{before:cursor}:{})});
+    if(!current())return;const cursor=cursors[cursors.length-1],page=await book.call('page',{id:thread.id,...(cursor?{before:cursor}:{})},{signal});if(!current())return;
     if(!Array.isArray(page.entries)||page.entries.length>32)throw new ThreadError('storage');
     const entries=page.entries.filter(e=>idOk(e.seq)&&['user','assistant'].includes(e.role)&&typeof e.text==='string');
     if(!entries.length){await v.window.showInformationMessage('No completed messages in this thread.');return;}
     const items=entries.map(e=>({label:(e.role==='user'?'You':'SleepyCode')+' · '+e.seq,description:plain(e.text).slice(0,120),e}));
     if(idOk(page.before))items.push(button('$(arrow-up) Older messages','older'));
     if(cursors.length>1)items.push(button('$(arrow-down) Newer messages','newer'));
-    const choice=await v.window.showQuickPick(items,{title:'History: '+plain(thread.name),placeHolder:'Choose a message to read it locally'});
-    if(!choice)return;
+    const choice=await scopedPicker(v,signal,'showQuickPick',items,{title:'History: '+plain(thread.name),placeHolder:'Choose a message to read it locally'});
+    if(!choice||!current()||!items.includes(choice))return;
     if(choice.action==='older'){if(cursors.includes(page.before)||cursors.length>8192)throw new ThreadError('storage');cursors.push(page.before);continue;}
     if(choice.action==='newer'){cursors.pop();continue;}
     if(choice.e)return preview(choice.e.text);
@@ -93,7 +101,9 @@ async function viewMessage(v,text,{stillCurrent=()=>true,signal}={}){
   let active=true,closed,events,reg;
   const stop=()=>{
     if(!active)return;active=false;text='';signal?.removeEventListener('abort',stop);
-    try{events?.fire(uri);}catch{}try{closed?.dispose();}catch{}try{reg?.dispose();}catch{}try{events?.dispose();}catch{}
+    try{events?.fire(uri);}catch{}
+    try{const groups=v.window.tabGroups;if(groups?.all&&typeof groups.close==='function'){for(const g of groups.all)for(const t of g.tabs||[]){if(t.input?.uri?.toString()===uri.toString())Promise.resolve(groups.close(t,true)).catch(()=>{});}}}catch{}
+    try{closed?.dispose();}catch{}try{reg?.dispose();}catch{}try{events?.dispose();}catch{}
   };
   try{
     if(typeof v.EventEmitter==='function')events=new v.EventEmitter();
@@ -109,4 +119,4 @@ async function viewMessage(v,text,{stillCurrent=()=>true,signal}={}){
     return stop;
   }catch(e){stop();throw e instanceof ThreadError?e:new ThreadError('storage');}
 }
-module.exports={ThreadBook,ThreadError,metaOk,validName,choose,browse,viewMessage};
+module.exports={scopedPicker,ThreadBook,ThreadError,metaOk,validName,choose,browse,viewMessage};

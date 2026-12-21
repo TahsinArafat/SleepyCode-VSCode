@@ -2,6 +2,19 @@
 
 **Baseline:** `sleepycode-agent` 0.11.1, source revision `80f2563`. This is a reading of the tracked source and its public manifest, not a claim that every old feature works or that the new preview has full parity. The user observed a frozen editor, occasional crashes and a 10–20 GB macOS memory spike. That is the report to fix, not a measurement from this audit.
 
+## 0.17: the replacement decision
+
+| Area | Implemented here | Still needs evidence or is not part of this candidate |
+| --- | --- | --- |
+| Sign in and reconnect | First-party browser device consent; VS Code SecretStorage; authorized chat models only. No API-key onboarding. | Real editor + owner-controlled test account, official consent, OS keychain notification timing, renewal and sign-out. No production login or paid request was used to claim parity. |
+| Fast opening and chat | Bounded restore and streaming, lazy Rust process, cancel, drafts and independent account presentations. | Owner's real extension-host/renderer/native RAM profile; the original 10–20 GB report was not reproduced. |
+| History | Named threads, local search/export, optional bounded archive. Secure default is visible only to this saved sign-in and local workspace; same sign-in survives restart and token renewal, fresh browser consent starts empty. Older files are untouched, never imported. | No account-wide recovery, cloud sync, legacy tab/checkpoint import or encrypted chat storage. [Read the scope and export-first policy](HISTORY-SCOPE.md). |
+| Editing | Reviewed selections, up to three individually picked files, native per-file diff, explicit approval; no Apply All, implicit scanning or extension-initiated save. | Real OS/editor diff, discard, stale focus and Undo in a disposable workspace. |
+| Stable 0.11.1 extras | The new commands and workspace data are independently namespaced. | No claim to all 19 legacy commands / 16 settings. Alternate providers, local models, MCP and autonomous tooling/terminal/browser execution, subagents/worktrees, old checkpoints, tabs and full indexing are not implemented. |
+| Platforms | 0.17 native Mac ARM64 checks and actual Chromium render with simulated VS Code; prior 0.12 native Debian 13 x86_64 fixture. | No 0.17 Windows, Linux or Intel-Mac runtime certification; no arm64/musl Linux, Windows x64/arm64 or GUI sign-in certification. No generated or published 0.17 VSIX. |
+
+The [real editor checklist](REAL-EDITOR-GATES.md) describes the next meaningful test: a separate VS Code user-data and extensions directory, synthetic workspace, and an owner-controlled sign-in. A green mocked editor test is not a successful extension installation or a verified live login.
+
 ## 0.16 current named-thread search and export (local source)
 
 Search, opening one result and exporting are manual actions inside the user's explicitly chosen local workspace and named thread. There is no background index, semantic/vector search, automatic context retrieval, cross-thread search, credential read or model call. Revisions are pinned; reads and exports stop rather than mixing different revisions. Search scans bounded chunks, returns a few literal-match excerpts, and reads an entire message only after the user selects it. Export pages chronologically into a new, explicitly chosen local plaintext JSONL file. This is not legacy import, encryption, cloud sync, team sharing, an autonomous memory tool, or automatic archiving. See the [acceptance journey](../qa/HISTORY-JOURNEY.md).

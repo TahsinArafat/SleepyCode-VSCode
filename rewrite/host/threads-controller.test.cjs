@@ -6,17 +6,18 @@ const Module=require('node:module'),old=Module._load;Module._load=function(n,...
 const {Controller}=require('./extension.cjs');Module._load=old;
 const {ThreadBook}=require('./threads.cjs'),real=require('./bridge.cjs');
 const bin=process.env.SLEEPYCODE_TEST_BINARY || path.resolve(__dirname,'../core/target/release/sleepycore'+(process.platform==='win32'?'.exe':''));
+const scope='961b592b-0191-459f-b52c-a53b2a37e217',binding={};
 function make(d,marker,book,provider){
-  const sdk={workspace:{isTrusted:true,getConfiguration:()=>({get:()=>true})},window:{showWarningMessage:async()=>undefined}};
-  const c={storageUri:{fsPath:d},extensionPath:path.dirname(bin),globalState:{get:(_key,def)=>def},secrets:{get:async()=>{throw Error('Real SecretStorage not in this fixture');}},workspaceState:{get:(_k,def)=>marker.id||def,update:async(_k,v)=>{marker.id=v;}}};
-  const account={snapshot:()=>({status:'signedIn',model:'fixture-model',method:'account'}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fake-fixture-account-token',model:'fixture-model'})};
-  const h=new Controller(c,sdk,{account,bin,threadBook:book,bridge:{...real,inference:provider}});return h;
+  const sdk={workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',toString:()=>'file:///fictional/project'}}],getConfiguration:()=>({get:()=>true})},window:{showWarningMessage:async()=>undefined}};
+  const c={storageUri:{fsPath:d},extensionPath:path.dirname(bin),globalState:{get:(_key,def)=>def},secrets:{get:async()=>{throw Error('Real SecretStorage not in this fixture');}},workspaceState:{get:(k,def)=>{assert.equal(k,'sleepycoderust.private.activeThread.v1.'+scope);return marker.id||def;},update:async(k,v)=>{assert.equal(k,'sleepycoderust.private.activeThread.v1.'+scope);marker.id=v;}}};
+  const account={historyScope:()=>scope,binding:()=>binding,snapshot:()=>({status:'signedIn',model:'fixture-model',method:'account'}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fake-fixture-account-token',model:'fixture-model'})};
+  const h=new Controller(c,sdk,{account,bin,threadBookFactory:root=>{assert.equal(book.root,root);return{call:(...a)=>book.call(...a),dispose(){}};},bridge:{...real,inference:provider}});return h;
 }
 async function withFixture(fn){
-  const d=await fs.mkdtemp(path.join(os.tmpdir(),'sleepy-thread-qa-'));const marker={id:0},book=new ThreadBook(d,()=>bin),workers=[];
+  const d=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'sleepy-thread-qa-')));const marker={id:0},book=new ThreadBook(new (require('./private-space.cjs').PrivateSpace)(d,scope).path,()=>bin),workers=[];
   function create(provider){const h=make(d,marker,book,provider);workers.push(h);return h;}
   try{await fn({d,marker,book,create});}finally{
-    for(const h of workers){h.threadBook=undefined;h.dispose();}book.dispose();await fs.rm(d,{force:true,recursive:true});
+    for(const h of workers)h.dispose();book.dispose();await fs.rm(d,{force:true,recursive:true});
   }
 }
 const later=ms=>new Promise(r=>setTimeout(r,ms));
@@ -28,8 +29,8 @@ test('separate new threads, local restart, old window and opt-in archive are not
     await h.switchThread(-1,'First');const first=h.named.id;
     await h.send('first fictional message',first);assert.equal(h.named.count,2);
     assert.equal(h.base.entries.at(-1).text,'reply: first fictional message');
-    assert.equal((await fs.readdir(d)).includes('rust-conversation-v1.json'),false);
-    assert.equal((await fs.readdir(d)).includes('rust-history-archive-v1'),false);
+    assert.equal((await fs.readdir(book.root)).includes('rust-conversation-v1.json'),false);
+    assert.equal((await fs.readdir(book.root)).includes('rust-history-archive-v1'),false);
     await h.switchThread(-1,'Second');const second=h.named.id;assert.notEqual(first,second);assert.equal(h.base.entries.length,0);
     await h.send('second fictional message',second);
     const next=create(async()=> 'unused');await next.ready();

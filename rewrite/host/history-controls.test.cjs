@@ -10,8 +10,8 @@ function fixture(){
  let reqs=0,picks=0,secrets=0;const u=uri('file:///fictional/project');
  const v={env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:u}]},window:{showQuickPick:async()=>{picks++;return undefined;},showInformationMessage:noop}};
  const book={call(){reqs++;throw Error('unexpected local data read');}},c={storageUri:{scheme:'file',fsPath:path.join(os.tmpdir(),'fictional-store')},workspaceState:{get:()=>undefined}};
- const h=new Controller(c,v,{threadBook:book,account:{snapshot:()=>({status:'signedOut'}),credentials(){secrets++;throw Error('no credentials');},dispose:noop}});
- h.loaded=Promise.resolve();h.named={id:3,revision:4,count:8,name:'Fixture'};
+ const fixedBinding={};const h=new Controller(c,v,{threadBookFactory:()=>book,account:{ready:async()=>{},historyScope:()=>'d995350d-5159-4f14-8d31-c824180ad970',binding:()=>fixedBinding,snapshot:()=>({status:'signedIn'}),credentials(){secrets++;throw Error('no credentials');},dispose:noop}});
+ h.account();h.syncPrivacy();h.loaded=Promise.resolve();h.named={id:3,revision:4,count:8,name:'Fixture'};
  return {h,v,counts:()=>({reqs,picks,secrets})};
 }
 test('a wrong conversation or remote/untrusted workspace starts no search, no chooser and no account access',async()=>{

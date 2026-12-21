@@ -1,3 +1,5 @@
+**0.17 correction:** saved history is no longer shown after sign-out. The current fixture verifies the actual presentation is emptied, a stale prior-presentation send is ignored, and reconnect with the same saved private grant works. A new browser sign-in starts fresh. See [private history QA](PRIVATE-HISTORY-JOURNEY.md). Previous-milestone statements about signed-out reading below describe older behavior.
+
 # SleepyAI account journey: release verification
 
 From the rewrite checkout, run with Node 22+ and the matching platform's native

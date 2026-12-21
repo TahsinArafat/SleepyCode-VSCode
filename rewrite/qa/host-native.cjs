@@ -17,17 +17,17 @@ function makeView(){
       asWebviewUri(){return{toString:()=>'https://fixture.invalid/resource'};},
       onDidReceiveMessage(fn){receive=fn;return{dispose(){}};},
       postMessage(s){frames.push(s);if(frames.length>40)frames.shift();return Promise.resolve(true);}}};
-  return {widget,frames,last:()=>frames.at(-1),send:m=>receive(m),close:()=>closed?.()};
+  return {widget,frames,last:()=>frames.at(-1),send:m=>{const f=frames.findLast(x=>x.type==='state');return receive({threadId:f?.threadId||0,historyViewId:f?.historyViewId,historyEpoch:f?.historyEpoch,...m});},close:()=>closed?.()};
 }
 (async()=>{
-  const root=await fs.mkdtemp(path.join(tmpdir,'sleepycode-native-fixture-'));
+  const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir,'sleepycode-native-fixture-')));
   let c,restored;const workers=[],calls=[],edited=[],secretReads=[],dialogs=[];
   const syntheticKey='test-only-key-that-is-never-sent';
   globalThis.fetch=async()=>{throw Error('Network not part of this fixture');};
   class ObservedBridge extends real.Bridge {
     constructor(p){assert.equal(p,bin);super(p);workers.push(this);}
   }
-  const deps={bin,account:{snapshot:()=>({status:'signedIn',model:'fixture-model',method:'account'}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:syntheticKey,model:'fixture-model'})},bridge:{Bridge:ObservedBridge,
+  const binding={};const deps={bin,account:{historyScope:()=>'e19d10b7-e67c-4f8f-8ba2-9e2ed348ce33',binding:()=>binding,snapshot:()=>({status:'signedIn',model:'fixture-model',method:'account'}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:syntheticKey,model:'fixture-model'})},bridge:{Bridge:ObservedBridge,
     inference(p,payload,signal,onPartial){assert.equal(p,bin);assert.equal(payload.api_key,syntheticKey);assert.equal(payload.model,'fixture-model');return new Promise((resolve,reject)=>calls.push({signal,onPartial,resolve,reject,payload}));}}};
   try{
     const context={extensionUri:uri(path.dirname(__dirname)),extensionPath:path.dirname(path.dirname(__dirname)),storageUri:uri(root),
@@ -37,7 +37,7 @@ function makeView(){
     const editor={document:doc,selection:{isEmpty:false,start:{line:0,character:0},end:{line:0,character:body.length}},
       async edit(){edited.push(1);return true;}};
     const sdk={Range:class{constructor(start,end){this.start=start;this.end=end;}},Uri:{parse:uri,joinPath:(a,...p)=>uri(path.join(a.fsPath,...p)),from:o=>({toString:()=>JSON.stringify(o)})},
-      workspace:{isTrusted:true,getConfiguration:()=>({get:(_k,f)=>f}),getWorkspaceFolder:()=>({uri:uri('/fixture')})},
+      workspace:{isTrusted:true,workspaceFolders:[{uri:uri('/fixture')}],getConfiguration:()=>({get:(_k,f)=>f}),getWorkspaceFolder:()=>({uri:uri('/fixture')})},
       window:{activeTextEditor:editor,async showWarningMessage(...args){dialogs.push(args[0]);return undefined;}},
       commands:{async executeCommand(){throw Error('Stale edits must be rejected before opening the diff.');}}};
     c=new Controller(context,sdk,deps);
@@ -53,7 +53,7 @@ function makeView(){
     assert.equal(typeof firstId,'string');assert.ok(firstId);
     let maxPartialBytes=0;
     const checkPartial=(frame,id,value)=>{
-      assert.deepEqual(frame,{type:'partial',streamId:id,partial:value},'stream frame must not replay entries or any other state');
+      assert.deepEqual(frame,{type:'partial',streamId:id,partial:value,historyViewId:c.historyViewId,historyEpoch:c.historyEpoch},'stream frame must not replay entries or any other state');
       maxPartialBytes=Math.max(maxPartialBytes,Buffer.byteLength(JSON.stringify(frame)));
     };
     calls[0].onPartial('first ');await until(()=>view.last()?.partial==='first ','partial response');
@@ -96,7 +96,7 @@ function makeView(){
     const proposalId=view.last().proposalId;doc.version++;body='manually changed while reviewing';
     view.send({type:'apply',id:proposalId});await until(()=>!c.proposal,'stale apply rejected');assert.equal(edited.length,0);
     await c.store.running;
-    const files=await fs.readdir(root);assert.ok(files.includes(path.basename(c.store.name)));
+    const files=await fs.readdir(path.dirname(c.store.name));assert.ok(files.includes(path.basename(c.store.name)));assert.deepEqual(await fs.readdir(root),['sleepycoderust-private-v1']);
     const saved=await fs.readFile(c.store.name,'utf8');
     assert.ok(!saved.includes(syntheticKey)&&!saved.includes('onlySelectedSource')&&!saved.includes('OBSOLETE'));
     // Prove real disk restore of the current safe window needs no child.

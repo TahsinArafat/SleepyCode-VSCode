@@ -26,68 +26,112 @@ function isCurrent(v,s) {
 class Controller {
   constructor(context,v=vscode,deps={}) {
     this.v=v;this.c=context;this.deps=deps;this.base=empty();this.viewsCleanup=[];this._disposed=false;
-    this.store=new Store(context.storageUri?.fsPath);
+    this.store=new Store(undefined);this.historyEpoch=0;this.historyViewId=crypto.randomUUID();this.historyMode='locked';this.privacyAbort=new AbortController();
     this.previewTexts=new Map();
   }
   refs(){if(!this.fileRefs)this.fileRefs=new (require('./file-controls.cjs').FileControls)(this);return this.fileRefs;}
   plans(){if(!this.filePlans)this.filePlans=new (require('./file-proposals.cjs').FileProposals)(this);return this.filePlans;}
-  book(){
-    if(!this.threadBook){
-      const {ThreadBook}=require('./threads.cjs');
-      this.threadBook=this.deps.threadBook||new ThreadBook(this.c.storageUri?.fsPath,()=>this.deps.bin||require('./bridge.cjs').executable(this.c.extensionPath));
+  // This UUID is a presentation receipt only. The durable secret-store ID never leaves the host.
+  syncPrivacy(){
+    if(this._disposed)return false;
+    const a=this.accountInstance,signed=a?.snapshot()?.status==='signedIn';
+    const id=signed?a.historyScope?.():undefined,identity=signed?a.binding?.():undefined;
+    const workspace=signed?this.workspaceKey():null;
+    const candidate=workspace&&typeof id==='string'&&require('./private-space.cjs').validScopeId(id);
+    if(!candidate||this.badSpace?.id!==id||this.badSpace?.workspace!==workspace||this.badSpace?.binding!==identity)this.badSpace=undefined;
+    let nextSpace,privateOK=!!candidate&&!this.badSpace;
+    if(privateOK&&(this.privateId!==id||this.privateWorkspace!==workspace||!this.space)){
+      try{nextSpace=new (require('./private-space.cjs').PrivateSpace)(this.c.storageUri.fsPath,id);}
+      catch{this.badSpace={id,workspace,binding:identity};privateOK=false;}
     }
-    return this.threadBook;
+    const mode=privateOK?'private':signed?'sessionOnly':'locked';
+    const scope=privateOK?id:undefined,binding=signed?(identity||a):undefined;
+    if(mode===this.historyMode&&scope===this.privateId&&workspace===(this.privateWorkspace??null)&&binding===this.sessionBinding)return false;
+    const retained=this.space;this.privacyAbort.abort();this.privacyAbort=new AbortController();
+    this.draftCheck?.finish(true);this.historyRun?.abort.abort();this.historyRun=null;
+    this.job?.abort.abort();this.job=null;this.killCore();this.fileRefs?.clear();this.filePlans?.clear();
+    this.closePeek?.();this.closePeek=null;this.threadBook?.dispose();this.threadBook=undefined;this.archiveInstance=undefined;
+    this.closeEditTabs?.();this.closeEditTabs=null;this.previewTexts.clear();this.draft='';this.selection=null;this.proposal=null;this.named=undefined;this.failedRestore=false;
+    this.base=empty();this.loaded=undefined;this.rev=(this.rev||0)+1;this.error='';this.notice='';
+    this.posting=null;this.nextPost=null;this.partialDue=null;this.choosing=false;this.clearing=false;this.attaching=false;this.applying=false;
+    this.historyMode=mode;this.privateId=scope;this.sessionBinding=binding;this.privateWorkspace=workspace;
+    const epoch=++this.historyEpoch;this.historyViewId=crypto.randomUUID();this.space=undefined;this.store=new Store(undefined);
+    if(mode==='private'){this.space=nextSpace||retained;this.store=new Store(this.space.path,{space:this.space,current:()=>this.isPresentation(epoch)});}
+    this.foldersWatch?.dispose();this.foldersWatch=undefined;this.watchWorkspace();
+    return true;
+  }
+  watchWorkspace(){
+    if(this._disposed||this.foldersWatch||!this.view||this.view.visible===false||this.historyMode==='locked'||typeof this.v.workspace.onDidChangeWorkspaceFolders!=='function')return;
+    const view=this.view;this.foldersWatch=this.v.workspace.onDidChangeWorkspaceFolders(()=>{
+      if(this._disposed||this.view!==view||view.visible===false)return;
+      if(this.syncPrivacy()){this.post();const epoch=this.historyEpoch;void this.load().then(()=>{if(this.isPresentation(epoch)&&this.view===view)this.post();}).catch(()=>{});}
+    });
+  }
+  isPresentation(epoch){this.syncPrivacy();return !this._disposed&&epoch===this.historyEpoch;}
+  book(){
+    if(this.threadBook)return this.threadBook;
+    const {ThreadBook,ThreadError}=require('./threads.cjs'),epoch=this.historyEpoch,space=this.space,abort=this.privacyAbort;
+    if(this.historyMode!=='private'||!space)throw new ThreadError('storage');
+    const impl=this.deps.threadBookFactory?this.deps.threadBookFactory(space.path):new ThreadBook(space.path,()=>this.deps.bin||require('./bridge.cjs').executable(this.c.extensionPath));
+    const current=()=>this.isPresentation(epoch)&&!abort.signal.aborted;
+    return this.threadBook={dispose:()=>impl.dispose(),call:async(op,params={},options={})=>{
+      const signal=options.signal?AbortSignal.any([abort.signal,options.signal]):abort.signal;
+      if(!current()||signal.aborted)throw new ThreadError('cancelled');
+      let exists;try{exists=await space.prepare({create:op==='create'});}catch{throw new ThreadError('storage');}
+      if(!current()||signal.aborted)throw new ThreadError('cancelled');
+      if(!exists){if(op==='list')return {ok:true,threads:[],before:null};throw new ThreadError('not_found');}
+      const reply=await impl.call(op,params,{signal});
+      if(!current()||signal.aborted)throw new ThreadError('cancelled');return reply;
+    }};
   }
   setThread(result){
     if(!require('./threads.cjs').metaOk(result?.thread)||!validated(result.state))throw new Error('Invalid named-thread data.');
     this.named=result.thread;this.setState(result.state);this.failedRestore=false;
   }
   async load(){
-    if(!this.loaded) {
-      const stamp=this.rev||0;this.loaded=(async()=>{
-        const id=this.c.workspaceState?.get('sleepycoderust.activeThread.v1',0)||0;
-        if(!Number.isSafeInteger(id)||id<=0){
-          const state=await this.store.read();if((this.rev||0)===stamp&&!this._disposed)this.base=state;return;
-        }
-        try{
-          const result=await this.book().call('load',{id});
-          if((this.rev||0)===stamp&&!this._disposed)this.setThread(result);
-        }catch{
-          if((this.rev||0)===stamp&&!this._disposed){
-            this.failedRestore=true;this.named={id,name:'Unavailable thread',revision:0,count:0};
-            this.error='The previously selected thread could not be opened. Choose another conversation before sending.';
-          }
-        }
+    const a=this.account();await a.ready();this.syncPrivacy();
+    if(this.historyMode!=='private'||!this.space||this._disposed)return;
+    if(!this.loaded){
+      const stamp=this.rev||0,epoch=this.historyEpoch,space=this.space,store=this.store;
+      const current=()=>this.isPresentation(epoch)&&(this.rev||0)===stamp;
+      this.loaded=(async()=>{
+        if(!current())return;
+        const id=this.c.workspaceState?.get(space.markerKey,0)||0;
+        if(!Number.isSafeInteger(id)||id<=0){const state=await store.read();if(current())this.base=state;return;}
+        try{const result=await this.book().call('load',{id});if(current())this.setThread(result);}
+        catch{if(current()){this.failedRestore=true;this.named={id,name:'Unavailable thread',revision:0,count:0};this.error='The previously selected thread could not be opened. Choose another conversation before sending.';}}
       })();
     }
     return this.loaded;
   }
   async chooseThread(){
     if(this._disposed||this.choosing||this.historyRun)return;
-    await this.load();if(this._disposed||this.choosing)return;
+    if(!this.accountInstance)await this.account().ready();this.syncPrivacy();const epoch=this.historyEpoch;await this.load();if(!this.isPresentation(epoch)||this.choosing)return;
     if(this.job||this.applying||this.attaching||this.clearing){this.notice='Finish or stop the current operation before switching conversations.';this.post();return;}
-    if(!this.c.storageUri?.fsPath){this.notice='Open a workspace to create and save named threads.';this.post();return;}
+    if(this.historyMode!=='private'||!this.space){this.notice='Sign in to SleepyAI in a trusted local workspace to save named conversations.';this.post();return;}
     this.choosing=true;
     try{
       const {choose,browse,viewMessage}=require('./threads.cjs');
-      const next=await choose(this.v,this.book(),this.named,{
-        switch:id=>this.switchThread(id),
-        create:name=>this.switchThread(-1,name),
+      const current=()=>this.isPresentation(epoch),signal=this.privacyAbort.signal;
+      const next=await choose(this.v,this.book(),this.named,{stillCurrent:current,signal,
+        switch:id=>current()?this.switchThread(id):false,
+        create:name=>current()?this.switchThread(-1,name):false,
         rename:async name=>{
-          if(!this.named||this.failedRestore)return;
+          if(!current()||!this.named||this.failedRestore)return;
           const r=await this.book().call('rename',{id:this.named.id,revision:this.named.revision,name});
-          if(!this._disposed&&require('./threads.cjs').metaOk(r.thread)){this.named=r.thread;this.notice='Thread renamed.';this.post();}
+          if(current()&&require('./threads.cjs').metaOk(r.thread)){this.named=r.thread;this.notice='Thread renamed.';this.post();}
         },
         historyTools:()=>({openHistoryTools:true}),
-        history:()=>this.named&&!this.failedRestore?browse(this.v,this.book(),this.named,async text=>{
-          this.closePeek?.();this.closePeek=await viewMessage(this.v,text);
-        }):null
+        history:()=>current()&&this.named&&!this.failedRestore?browse(this.v,this.book(),this.named,async text=>{
+          if(!current())return;this.closePeek?.();const close=await viewMessage(this.v,text,{stillCurrent:current,signal});if(current())this.closePeek=close;else close?.();
+        },{stillCurrent:current,signal}):null
       });
-      if(next?.openHistoryTools&&!this._disposed){this.choosing=false;await this.historyAction('choose',this.named?.id||0);}
-    }catch(e){if(!this._disposed){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'Could not open the conversation chooser.';this.post();}}
-    finally{this.choosing=false;}
+      if(next?.openHistoryTools&&current()){this.choosing=false;await this.historyAction('choose',this.named?.id||0);}
+    }catch(e){if(this.isPresentation(epoch)){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'Could not open the conversation chooser.';this.post();}}
+    finally{if(this.isPresentation(epoch))this.choosing=false;}
   }
-  historyScope(){
+  historyScope(){return this.historyMode==='private'&&this.space?this.workspaceKey():null;}
+  workspaceKey(){
     const v=this.v,storage=this.c.storageUri;
     if(this._disposed||!v.workspace.isTrusted||v.env?.remoteName||!storage?.fsPath||
        (storage.scheme&&storage.scheme!=='file')||!path.isAbsolute(storage.fsPath))return null;
@@ -104,16 +148,16 @@ class Controller {
   async historyAction(action='choose',expectedId){
     if(this._disposed||this.job||this.choosing||this.clearing||this.applying||this.attaching||this.historyRun||
        !['choose','search','export'].includes(action))return;
-    const scope=this.historyScope();
+    if(!this.accountInstance)await this.account().ready();this.syncPrivacy();const epoch=this.historyEpoch,scope=this.historyScope();
     if(!scope){this.historyNotice('Open a trusted local workspace to search or export a named conversation.');return;}
     await this.load();
-    if(this._disposed||this.historyRun||this.job||this.choosing||this.clearing||this.applying||this.attaching||scope!==this.historyScope())return;
+    if(!this.isPresentation(epoch)||this.historyRun||this.job||this.choosing||this.clearing||this.applying||this.attaching||scope!==this.historyScope())return;
     const t=this.named;
     if(!t||this.failedRestore||!require('./threads.cjs').metaOk(t)||(expectedId!==undefined&&expectedId!==t.id)){
       this.historyNotice('Select a named conversation in this workspace first. Workspace chat and legacy history are separate.');return;
     }
     const op={id:t.id,revision:t.revision,scope,view:this.view,abort:new AbortController()};this.historyRun=op;this.notice='';this.post();
-    const stillCurrent=()=>!this._disposed&&!op.abort.signal.aborted&&this.historyRun===op&&!this.job&&this.named?.id===op.id&&
+    const stillCurrent=()=>this.isPresentation(epoch)&&!op.abort.signal.aborted&&this.historyRun===op&&!this.job&&this.named?.id===op.id&&
       this.named.revision===op.revision&&this.historyScope()===scope&&this.view===op.view&&(!op.view||op.view.visible!==false);
     let changed;
     try{
@@ -155,26 +199,27 @@ class Controller {
       const finish=uncertain=>{if(this.draftCheck?.nonce===nonce)this.draftCheck=null;clearTimeout(timer);resolve(uncertain);};
       const timer=setTimeout(()=>finish(true),450);
       this.draftCheck={nonce,id,view,finish};
-      Promise.resolve(view.webview.postMessage({type:'captureDraft',nonce,threadId:id})).then(ok=>{if(!ok)finish(true);},()=>finish(true));
+      Promise.resolve(view.webview.postMessage({type:'captureDraft',nonce,threadId:id,historyViewId:this.historyViewId,historyEpoch:this.historyEpoch})).then(ok=>{if(!ok)finish(true);},()=>finish(true));
     });
   }
   async switchThread(id,name){
+    this.account();this.syncPrivacy();const epoch=this.historyEpoch;const current=()=>this.isPresentation(epoch)&&this.historyMode==='private'&&!!this.space;if(!current())return false;
     if(this.job||this.applying||this.attaching||this.clearing||this._disposed)return false;
     if(this.historyRun)this.historyRun.abort.abort();
     if(id===(this.named?.id||0)&&!this.failedRestore)return true;
-    const unknownDraft=await this.checkDraft();if(this._disposed||this.job)return false;
+    const unknownDraft=await this.checkDraft();if(!current()||this.job)return false;
     if(unknownDraft||this.draft||this.selection||this.proposal||this.fileRefs?.summary()||this.filePlans?.summary()){
       const yes=await this.v.window.showWarningMessage('Switch conversations and discard this unsent draft, attached context or unaccepted edit?',{modal:true},'Switch conversation');
-      if(yes!=='Switch conversation'||this._disposed||this.job)return false;
+      if(yes!=='Switch conversation'||!current()||this.job)return false;
     }
     if(id===0&&this.store.running)await this.store.running;
-    const r=id===0?{state:await this.store.read()}:id===-1?await this.book().call('create',{name}):await this.book().call('load',{id});
-    if(this._disposed||this.job)return false;
+    if(!current())return false;const r=id===0?{state:await this.store.read()}:id===-1?await this.book().call('create',{name}):await this.book().call('load',{id});
+    if(!current()||this.job)return false;
     if(id!==0&&(!require('./threads.cjs').metaOk(r.thread)||!validated(r.state)))throw new Error('Invalid thread.');
     const target=id===0?0:r.thread.id;
     let remembered=!!this.c.workspaceState;
-    try{await this.c.workspaceState?.update('sleepycoderust.activeThread.v1',target||undefined);}catch{remembered=false;}
-    if(this._disposed||this.job)return false;
+    try{await this.c.workspaceState?.update(this.space.markerKey,target||undefined);}catch{remembered=false;}
+    if(!current()||this.job)return false;
     this.fileRefs?.clear();this.filePlans?.clear();this.killCore();this.closePeek?.();this.closePeek=null;this.proposal=null;this.selection=null;this.draft='';
     this.rev=(this.rev||0)+1;this.error='';this.notice=id===0?'Switched to workspace chat.':'Switched to local thread: '+r.thread.name;
     if(id===0){this.named=undefined;this.failedRestore=false;this.setState(r.state);}else this.setThread(r);
@@ -190,70 +235,81 @@ class Controller {
     });
     return this.accountInstance=new Account(this.v,this.c,{wire,now:this.deps.accountNow,delay:this.deps.accountDelay,onChange:()=>{
       if(this._disposed)return;
-      const auth=this.accountInstance?.snapshot();
-      if(this.job?.authorized && ['signedOut','unavailable'].includes(auth?.status) && !this.job.committing){
-        this.cancel('The account session changed. The request was stopped.');
-        return;
-      }
+      const changed=this.syncPrivacy();
+      if(changed&&this.historyMode==='private'&&this.view){const epoch=this.historyEpoch;this.load().then(()=>{if(this.isPresentation(epoch))this.post();}).catch(()=>{});}
       this.post();
     }});
   }
   async ready(){
     if(this._disposed)return;
     // A pristine profile has no account marker: this causes no secret read, child or HTTP.
-    const a=this.account();await Promise.all([this.load(),a.ready()]);
-    if(!this._disposed)this.post({draft:this.draft||''});
+    await this.load();
+    if(!this._disposed){this.watchWorkspace();this.post({draft:this.draft||''});}
   }
   async accountAction(action){
     if(this._disposed)return;
     if(this.job && !['cancelSignIn','reopenSignIn'].includes(action)){
       this.notice='Finish or stop the current response before changing the account or model.';this.post();return;
     }
-    const allowed={signIn:'signIn',cancelSignIn:'cancelSignIn',reopenSignIn:'reopenSignIn',selectModel:'selectModel',account:'menu',signOut:'signOut'};
+    const allowed={signIn:'signIn',cancelSignIn:'cancelSignIn',reopenSignIn:'reopenSignIn',selectModel:'selectModel',account:'menu',signOut:'confirmSignOut'};
     if(!Object.hasOwn(allowed,action))return;
     try{this.error='';await this.account()[allowed[action]]();}
     catch{this.error='The SleepyAI account action did not finish. Open Account to try again.';}
     this.post();
   }
-  archive(){if(!this.archiveInstance)this.archiveInstance=new (require('./archive.cjs').Archive)(this.c.storageUri?.fsPath);return this.archiveInstance;}
-  archiveEnabled(){return !this.named && !!this.c.storageUri?.fsPath && this.v.workspace.getConfiguration('sleepycoderust').get('archiveHistory',false)===true;}
+  archive(){if(this.historyMode!=='private'||!this.space)return null;
+    if(!this.archiveInstance)this.archiveInstance=new (require('./archive.cjs').Archive)(this.space.path);return this.archiveInstance;}
+  archiveEnabled(){return this.historyMode==='private'&&!this.named&&!!this.space&&this.v.workspace.getConfiguration('sleepycoderust').get('archiveHistory',false)===true;}
   appendArchive(role,text){
     if(!this.archiveEnabled())return;
-    this.archive().append({role,text,at:Date.now()}).then(r=>{
-      if(r?.saved===false&&!this._disposed){this.notice=(require('./archive.cjs').reasonText[r.reason]||'This turn was not archived.')+' The live conversation still works.';this.post();}
-    }).catch(()=>{if(!this._disposed){this.notice='Could not append to the optional local archive.';this.post();}});
+    const space=this.space,archive=this.archive(),epoch=this.historyEpoch,active=()=>this.isPresentation(epoch);
+    // One archive operation is already bounded internally. Never carry an entry into a later scope.
+    if((this.archivePending||0)>=8){this.notice='Archive busy; this entry was not saved to the optional archive.';return;}
+    this.archivePending=(this.archivePending||0)+1;
+    (async()=>{if(!active()||!await space.prepare({create:true})||!active())return;
+      const r=await archive.append({role,text,at:Date.now()});
+      if(r?.saved===false&&active()){this.notice=(require('./archive.cjs').reasonText[r.reason]||'This turn was not archived.')+' The live conversation still works.';this.post();}
+    })().catch(()=>{if(active()){this.notice='Could not append to the optional local archive.';this.post();}}).finally(()=>{this.archivePending--;});
   }
   async showArchive(){
-    if(!this.c.storageUri?.fsPath){this.v.window.showInformationMessage('Open a workspace to browse its local Rust-preview archive.');return;}
-    await this.archive().show(this.v);
+    if(!this.accountInstance)await this.account().ready();this.syncPrivacy();const epoch=this.historyEpoch,space=this.space,signal=this.privacyAbort.signal;await this.load();
+    if(this.historyMode!=='private'||!space||!this.isPresentation(epoch))return;
+    const current=()=>this.isPresentation(epoch);
+    if(!await space.prepare({create:false})||!current())return;
+    await this.archive().show(this.v,{signal,stillCurrent:current,preview:async text=>{
+      if(!current())return;this.closePeek?.();const close=await require('./threads.cjs').viewMessage(this.v,text,{signal,stillCurrent:current});if(current())this.closePeek=close;else close?.();
+    }});
   }
   async clearArchive(){
-    if(!this.c.storageUri?.fsPath)return;
-    if(await this.v.window.showWarningMessage('Permanently clear only this workspace’s Rust-preview archive? This does not touch your current chat or legacy history.',{modal:true},'Clear local archive')!=='Clear local archive')return;
-    const result=await this.archive().clear();this.notice=result?.cleared?'Local archive cleared.':(require('./archive.cjs').reasonText[result?.reason]||'The archive could not be cleared. No deletion was confirmed.');this.post();
+    if(!this.accountInstance)await this.account().ready();this.syncPrivacy();const epoch=this.historyEpoch,space=this.space,current=()=>this.isPresentation(epoch);await this.load();
+    if(this.historyMode!=='private'||!space||!current())return;
+    if(await this.v.window.showWarningMessage('Clear only this saved sign-in’s optional archive in this workspace? Other conversations are kept.',{modal:true},'Clear local archive')!=='Clear local archive'||!current())return;
+    if(!await space.prepare({create:false})||!current())return;
+    const result=await this.archive().clear();if(!current())return;this.notice=result?.cleared?'Local archive cleared.':(require('./archive.cjs').reasonText[result?.reason]||'The archive could not be cleared. No deletion was confirmed.');this.post();
   }
   post(extra={}){
+    if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
-    this.posting=true;
+    const ticket={};this.posting=ticket;
     const state={type:'state',fileProposal:this.filePlans?.summary()||null,fileContext:this.fileRefs?.summary()||null,auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,...(this.historyRun?{historyBusy:true}:{}),draftContext:this.selection?.label||'',canApply:!!this.proposal,
-      streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
+      streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra,historyViewId:this.historyViewId,historyEpoch:this.historyEpoch,historyMode:this.historyMode};
     const view=this.view;
-    Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost());
+    Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost(ticket));
   }
-  afterPost(){
-    this.posting=false;const more=this.nextPost,p=this.partialDue;this.nextPost=null;this.partialDue=null;
+  afterPost(ticket){
+    if(this.posting!==ticket)return;this.posting=null;const more=this.nextPost,p=this.partialDue;this.nextPost=null;this.partialDue=null;
     if(more)this.post(more);else if(p&&p===this.job)this.progress(p);
   }
   progress(job){
-    if(this.job!==job||this._disposed||!this.view)return;
+    if(!this.isPresentation(job.epoch)||this.job!==job||this._disposed||!this.view)return;
     if(this.posting){this.partialDue=job;return;}
-    this.posting=true;
+    const ticket={};this.posting=ticket;
     // No replay of the 64-KiB transcript for every chunk. The current provisional
     // string lets a coalesced update replace its predecessor without replay queues.
-    Promise.resolve(this.view.webview.postMessage({type:'partial',streamId:job.id,partial:job.partial||''}))
-      .catch(()=>{}).finally(()=>this.afterPost());
+    Promise.resolve(this.view.webview.postMessage({type:'partial',streamId:job.id,partial:job.partial||'',historyViewId:this.historyViewId,historyEpoch:this.historyEpoch}))
+      .catch(()=>{}).finally(()=>this.afterPost(ticket));
   }
   killCore(){clearTimeout(this.idle);this.idle=null;if(this.worker){this.worker.close();this.worker=null;}}
   rest(){clearTimeout(this.idle);if(this.worker&&!this.job){this.idle=setTimeout(()=>this.killCore(),30000);this.idle.unref?.();}}
@@ -265,7 +321,7 @@ class Controller {
     if(this.base.entries.length||this.base.omitted)await worker.request('restore',{entries:this.base.entries,omitted:this.base.omitted});
     return worker;
   }
-  persist(){if(this.named)return;this.rev=(this.rev||0)+1;this.store.save(this.base).catch(()=>{if(!this._disposed){this.notice='Chat works, but local history could not be saved.';this.post();}});}
+  persist(){if(this.named||this.historyMode!=='private')return;const epoch=this.historyEpoch;this.rev=(this.rev||0)+1;this.store.save(this.base).catch(()=>{if(this.isPresentation(epoch)){this.notice='Chat works, but local history could not be saved.';this.post();}});}
   setState(s){const data=validated(s);if(!data)throw new Error('Invalid state from the native core.');this.base=data;}
   cancel(notice='Stopped.'){
     if(this.historyRun&&!this.job){this.historyRun.abort.abort();this.notice='Local history action stopped.';this.post();return;}
@@ -275,39 +331,42 @@ class Controller {
     this.killCore();this.proposal=null;this.notice=notice;this.error='';this.post(job?.namedBefore?{recoverDraft:this.draft||''}:{});
   }
   async clear(){
+    this.account();this.syncPrivacy();const epoch=this.historyEpoch,current=()=>this.isPresentation(epoch)&&this.historyMode!=='locked';if(!current())return;
     if(this.clearing||this.choosing||this.applying||this.job?.committing||this.historyRun)return;this.clearing=true;
     try{
-      await this.load();const answer=await this.v.window.showWarningMessage(this.named?'Clear all saved messages from “'+this.named.name+'”? Its name and other threads are kept.':'Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
-      if(answer!=='Clear conversation'||this._disposed)return;await this.load();
+      await this.load();if(!current())return;const answer=await this.v.window.showWarningMessage(this.named?'Clear all saved messages from “'+this.named.name+'”? Its name and other threads are kept.':'Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
+      if(answer!=='Clear conversation'||!current())return;await this.load();if(!current())return;
       this.cancel('');this.selection=null;this.fileRefs?.clear();
       if(this.named){
         if(this.failedRestore){this.error='This named thread is unavailable. Choose another conversation.';this.post();return;}
-        try{this.setThread(await this.book().call('clear',{id:this.named.id,revision:this.named.revision}));}
-        catch(e){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'No clear was confirmed.';this.post();return;}
+        try{const result=await this.book().call('clear',{id:this.named.id,revision:this.named.revision});if(!current())return;this.setThread(result);}
+        catch(e){if(!current())return;this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'No clear was confirmed.';this.post();return;}
       }else {this.base=empty();this.persist();}
       this.draft='';this.notice='Conversation cleared.';this.post({draftCleared:true});
-    }finally{this.clearing=false;}
+    }finally{if(current())this.clearing=false;}
   }
   async attach(){
+    this.account();this.syncPrivacy();const epoch=this.historyEpoch,current=()=>this.isPresentation(epoch)&&this.historyMode!=='locked';if(!current())return;
     if(this.job||this.attaching||this.choosing||this.clearing||this.applying||this.historyRun)return;this.attaching=true;const startingId=this.named?.id||0;
     try{
       const snapshot=selectionOf(this.v);
       if(this.selection){
         const choices=snapshot?['Use current selection','Remove attachment']:['Remove attachment'];
         const answer=await this.v.window.showQuickPick(choices,{title:'Selection for your next message'});
-        if(!answer||this.job||this._disposed||startingId!==(this.named?.id||0))return;
+        if(!answer||this.job||!current()||startingId!==(this.named?.id||0))return;
         if(answer==='Remove attachment'){this.selection=null;this.notice='Attachment removed.';this.post();return;}
       }
       if(!snapshot){this.notice='Select up to 16 KiB of code in a trusted workspace file, then use Attach selection. Hidden files and key files are excluded.';this.post();return;}
       if(this.fileRefs?.summary()){
         const answer=await this.v.window.showWarningMessage('Replace the reviewed files with this editable selection?',{modal:true},'Use selection instead');
-        if(answer!=='Use selection instead'||this.job||this._disposed||startingId!==(this.named?.id||0)||!isCurrent(this.v,snapshot))return;
+        if(answer!=='Use selection instead'||this.job||!current()||startingId!==(this.named?.id||0)||!isCurrent(this.v,snapshot))return;
         this.fileRefs.clear();
       }
       this.selection=snapshot;this.filePlans?.clear();this.notice='This selection will be sent to SleepyAI only if you press Send.';this.error='';this.post();
-    }finally{this.attaching=false;}
+    }finally{if(current())this.attaching=false;}
   }
   async send(text,expectedId=this.named?.id||0,fileId=undefined){
+    this.account();this.syncPrivacy();if(this.historyMode==='locked'||this._disposed)return;
     if(this.job||this.attaching||this.applying||this.choosing||this.clearing||this._disposed)return;
     if(this.historyRun){this.notice='Finish or cancel the local history action before sending.';this.post();return;}
     if(!this.v.workspace.isTrusted){this.error='Trust this workspace before sending a model request.';this.post();return;}
@@ -317,8 +376,8 @@ class Controller {
       this.error='The displayed file attachment changed. Review it before sending; no message was sent.';this.post();return;
     }
     this.error='';this.notice='';this.proposal=null;this.filePlans?.clear();
-    const job={abort:new AbortController(),id:crypto.randomUUID()};this.job=job;this.post();
-    const current=()=>this.job===job&&!this._disposed;
+    const job={abort:new AbortController(),id:crypto.randomUUID(),epoch:this.historyEpoch};this.job=job;this.post();
+    const current=()=>this.isPresentation(job.epoch)&&this.job===job;
     try{
       await this.load();if(!current())return;
       if(expectedId!==(this.named?.id||0)){this.error='Conversation changed; your request was not sent.';return;}
@@ -422,28 +481,30 @@ class Controller {
     }finally{if(job.receipt)this.filePlans?.release(job.receipt);if(current()){this.job=null;this.rest();this.post(job.namedBefore&&!job.namedSaved?{recoverDraft:this.draft||''}:{});}}
   }
   async apply(id){
-    const p=this.proposal;if(!p||p.id!==id||this.applying||this.job)return;
+    this.syncPrivacy();const epoch=this.historyEpoch,current=()=>this.isPresentation(epoch)&&this.historyMode!=='locked';if(!current())return;const p=this.proposal;if(!p||p.id!==id||this.applying||this.job)return;
     this.applying=true;
     const v=this.v,uid=crypto.randomUUID();
     const before=v.Uri.parse('sleepycode-edit-preview:/'+uid+'/before'),after=v.Uri.parse('sleepycode-edit-preview:/'+uid+'/after');
     try{
       if(!isCurrent(v,p.selection)){this.proposal=null;this.notice='The original document changed; this edit cannot be applied.';return;}
-      this.previewTexts.set(before.toString(),p.selection.text);this.previewTexts.set(after.toString(),p.text);
+      const closeOwn=()=>{const groups=v.window.tabGroups;if(!groups?.all||typeof groups.close!=='function')return;
+        for(const g of groups.all)for(const tab of g.tabs||[]){const i=tab.input;if(i?.original?.toString()===before.toString()&&i?.modified?.toString()===after.toString())Promise.resolve(groups.close(tab,true)).catch(()=>{});}};
+      this.closeEditTabs=closeOwn;this.previewTexts.set(before.toString(),p.selection.text);this.previewTexts.set(after.toString(),p.text);
       await v.commands.executeCommand('vscode.diff',before,after,'SleepyCode · selected code ↔ proposed replacement',{preview:true});
       // This consent is deliberately non-modal: users must be able to scroll the diff before choosing.
-      const yes=await v.window.showInformationMessage('Review the diff. When ready, apply this replacement to the original selection.','Apply edit','Discard');
-      if(this.proposal!==p||this._disposed)return;
+      if(!current()||this.proposal!==p)return;const yes=await v.window.showInformationMessage('Review the diff. When ready, apply this replacement to the original selection.','Apply edit','Discard');
+      if(!current()||this.proposal!==p)return;
       if(yes==='Discard'){this.proposal=null;this.notice='Selection proposal discarded. Nothing was changed.';return;}
       if(yes!=='Apply edit')return;
       if(!isCurrent(v,p.selection)){this.notice='Document changed. No edit was made.';this.proposal=null;return;}
       const ed=await v.window.showTextDocument(p.selection.doc,{preview:false,preserveFocus:false});
-      if(this.proposal!==p||this._disposed||ed.document!==p.selection.doc||!isCurrent(v,p.selection)){this.notice='No edit: the document changed.';this.proposal=null;return;}
+      if(!current()||this.proposal!==p||ed.document!==p.selection.doc||!isCurrent(v,p.selection)){this.notice='No edit: the document changed.';this.proposal=null;return;}
       const applied=await ed.edit(builder=>builder.replace(p.selection.range,p.text),{undoStopBefore:true,undoStopAfter:true});
-      this.notice=applied?'Selection updated. Use Undo in the editor to revert it.':'No edit: VS Code rejected the change.';this.proposal=null;
-    }finally{this.previewTexts.delete(before.toString());this.previewTexts.delete(after.toString());this.applying=false;this.post();}
+      if(!current())return;this.notice=applied?'Selection updated. Use Undo in the editor to revert it.':'No edit: VS Code rejected the change.';this.proposal=null;
+    }finally{if(this.isPresentation(epoch)){this.closeEditTabs?.();this.closeEditTabs=null;}this.previewTexts.delete(before.toString());this.previewTexts.delete(after.toString());if(current())this.applying=false;this.post();}
   }
   resolveWebviewView(view){
-    if(this.view&&this.view!==view){this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();}
+    if(this.view&&this.view!==view){this.foldersWatch?.dispose();this.foldersWatch=undefined;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();}
     this.viewsCleanup.forEach(d=>d.dispose());this.viewsCleanup=[];this.view=view;
     const v=this.v,resource=v.Uri.joinPath(this.c.extensionUri,'rewrite','ui');
     view.webview.options={enableScripts:true,localResourceRoots:[resource]};
@@ -456,20 +517,23 @@ class Controller {
     },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId,m.fileId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachFiles:()=>this.refs().choose(),prepareFileEdits:()=>this.refs().choose('proposeEdits'),reviewFileEdits:m=>this.filePlans?.review(m.id),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
-      if(!['ready','signIn','cancelSignIn','reopenSignIn','selectModel','account','threads'].includes(m.type)){
-        const source=m.threadId===undefined?0:m.threadId;
-        if(source!==(this.named?.id||0))return;
+      if(this.syncPrivacy()){this.post();if(this.historyMode==='private'){const fresh=this.historyEpoch;this.load().then(()=>{if(this.isPresentation(fresh))this.post();}).catch(()=>{});}}
+      const epoch=this.historyEpoch;
+      if(!['ready','signIn','cancelSignIn','reopenSignIn','selectModel','account'].includes(m.type)){
+        if(this.historyMode==='locked'||view.visible===false||m.historyViewId!==this.historyViewId||
+           (m.historyEpoch!==undefined&&m.historyEpoch!==epoch)||m.threadId!==(this.named?.id||0))return;
+        if(this.historyMode!=='private'&&['threads','threadHistory'].includes(m.type))return;
       }
-      Promise.resolve(handlers[m.type](m)).catch(()=>{this.error='This action did not complete.';this.post();});
+      Promise.resolve(handlers[m.type](m)).catch(()=>{if(!this.isPresentation(epoch))return;this.error='This action did not complete.';this.post();});
     }),view.onDidDispose(()=>{if(this.view===view){
-      this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
+      this.foldersWatch?.dispose();this.foldersWatch=undefined;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
       for(const d of listeners)d.dispose();
     }}));
     if(typeof view.onDidChangeVisibility==='function')this.viewsCleanup.push(view.onDidChangeVisibility(()=>{
-      if(this.view===view&&view.visible===false){this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.post();}
+      if(this.view===view&&view.visible===false){this.foldersWatch?.dispose();this.foldersWatch=undefined;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.post();}else if(this.view===view){this.watchWorkspace();}
     }));
   }
-  dispose(){this._disposed=true;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.privacyAbort.abort();this.foldersWatch?.dispose();this.closeEditTabs?.();this.closeEditTabs=null;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));

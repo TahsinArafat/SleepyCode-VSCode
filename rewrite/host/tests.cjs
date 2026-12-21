@@ -36,7 +36,7 @@ test('selections require a trusted open workspace/code-file range; no full file 
   f.ed.selection.end=6;f.v.workspace.isTrusted=false;assert.equal(selectionOf(f.v),null);
 });
 test('selected editing needs same revision, current proposal ID, explicit approval and supports one editor undo',async()=>{
-  const f=fixture(),h=new Controller(f.ctx,f.v);const proposal=()=>{h.proposal={id:'example',selection:selectionOf(f.v),text:'new'};};
+  const f=fixture(),binding={},h=new Controller(f.ctx,f.v,{account:{snapshot:()=>({status:'signedIn',model:'test'}),binding:()=>binding,dispose(){}}});h.account();h.syncPrivacy();const proposal=()=>{h.proposal={id:'example',selection:selectionOf(f.v),text:'new'};};
   proposal();f.choose(()=> 'Apply edit');await h.apply('old');assert.equal(f.applied(),0);
   f.choose(()=> undefined);await h.apply('example');assert.equal(f.applied(),0);
   f.choose(()=> 'Discard');await h.apply('example');assert.equal(f.applied(),0);assert.equal(h.proposal,null);

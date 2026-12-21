@@ -4,7 +4,7 @@
 // A separate fresh explicit review may request proposals, but never authorizes writes.
 const {randomUUID}=require('node:crypto');
 const MAX=16*1024;
-const same=(a,b)=>!!a&&!!b&&a.binding===b.binding&&a.model===b.model&&a.threadId===b.threadId;
+const same=(a,b)=>!!a&&!!b&&a.binding===b.binding&&a.presentation===b.presentation&&a.model===b.model&&a.threadId===b.threadId;
 class FileControls {
   constructor(h){this.h=h;this.item=null;this.operation=null;this.epoch=0;}
   destination(){
@@ -12,7 +12,7 @@ class FileControls {
     if(h._disposed||!h.v.workspace.isTrusted||s?.status!=='signedIn'||typeof s.model!=='string'||!s.model)return;
     const binding=a.binding?.();
     if(!binding)return;
-    return{binding,model:s.model,label:s.label,threadId:h.named?.id||0};
+    return{binding,presentation:h.historyViewId,model:s.model,label:s.label,threadId:h.named?.id||0};
   }
   invalidate(){
     const d=this.destination();
@@ -28,9 +28,9 @@ class FileControls {
   clear(){this.epoch++;if(this.operation)this.operation.abort.abort();this.drop();}
   async choose(intent='read'){
     if(intent!=='read'&&intent!=='proposeEdits')return;
-    const h=this.h;if(h.job||h.choosing||h.attaching||h.applying||h.clearing||h.historyRun||h._disposed)return;
+    const h=this.h;h.syncPrivacy?.();if(h.job||h.choosing||h.attaching||h.applying||h.clearing||h.historyRun||h._disposed)return;
     const epoch=this.epoch,initialView=h.view,initialThread=h.named?.id||0;h.attaching=true;
-    let op;
+    const presentation=h.historyEpoch;let op;
     try{
       await h.load();await h.account().ready();
       if(h._disposed||h.job||this.epoch!==epoch||h.view!==initialView||initialView?.visible===false||initialThread!==(h.named?.id||0))return;
@@ -72,7 +72,7 @@ class FileControls {
       if(!h._disposed&&!op?.abort.signal.aborted){
         const api=require('./attachments.cjs');h.error=e instanceof api.AttachmentError?e.message:'The file attachment could not be prepared. No files were sent.';
       }
-    }finally{if(this.operation===op)this.operation=null;h.attaching=false;h.post();}
+    }finally{if(this.operation===op)this.operation=null;if(h.historyEpoch===presentation)h.attaching=false;h.post();}
   }
   async recheck(i,signal){
     if(signal?.aborted||!this.matches(i))return false;
