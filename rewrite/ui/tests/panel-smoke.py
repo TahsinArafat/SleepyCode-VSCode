@@ -23,7 +23,8 @@ MOCK = """(() => {
   window.__fixture = {
     sent,
     state: args => dispatch(Object.assign({type:'state',busy:false,entries:[],threadId:0},args)),
-    partial: args => dispatch(Object.assign({type:'partial'},args))
+    partial: args => dispatch(Object.assign({type:'partial'},args)),
+    capture: args => dispatch(Object.assign({type:'captureDraft'},args))
   };
 })();"""
 NONCE = 'fixtureOnlyNonce0123456789'
@@ -98,6 +99,8 @@ def run_browser(root, args):
                         args.screenshots.mkdir(exist_ok=True,parents=True)
                         page.screenshot(path=str(args.screenshots/(name+'.png')),animations='disabled')
                 expect(sent()==[{'type':'ready'}], 'initial handshake only')
+                page.evaluate('window.__fixture.capture({threadId:0,nonce:"c7e6074b-f723-4c2d-96a8-8064b4081d03"})')
+                expect(sent()==[{'type':'ready'}], 'unready view cannot return a draft snapshot')
                 state(threadId=None)
                 expect(page.locator('#threads').is_disabled() and page.locator('#prompt').is_disabled(),'no control accepts text before valid conversation ID')
                 state(); fits('welcome'); expect(page.get_by_role('heading',name='SleepyCode').count()==1,'heading')
@@ -210,6 +213,30 @@ def run_browser(root, args):
                 expect(page.locator('#prompt').input_value()=='' and page.locator('#context').is_hidden() and page.locator('#editBar').is_hidden(),'identity switch discards draft, attachment and edit')
                 expect(page.evaluate('window.__fixture.priorRow!==document.querySelector("#messages li")'),'same text in another conversation gets distinct DOM')
                 expect(page.get_by_role('button',name='Local thread: Sidebar notes. Manage chats and threads').count()==1 and page.locator('#threadKind').inner_text()=='LOCAL THREAD','named local thread has accessible current name')
+                snapshots=page.evaluate(r"""() => {
+                  const f=window.__fixture, box=document.getElementById('prompt');
+                  const nonce='c7e6074b-f723-4c2d-96a8-8064b4081d03', start=f.sent.length, replies=()=>f.sent.slice(start);
+                  box.value='শুধু খসড়া\nLiteral draft   '; box.dispatchEvent(new Event('input'));
+                  f.capture({threadId:0,nonce});
+                  f.capture({threadId:'17',nonce}); f.capture({nonce});
+                  f.capture({threadId:17}); f.capture({threadId:17,nonce:'not-a-uuid'}); f.capture({threadId:17,nonce:nonce+'x'});
+                  const invalid=replies();
+                  Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+                  try { f.capture({threadId:17,nonce}); } finally {delete document.visibilityState;}
+                  const hidden=replies();
+                  f.capture({threadId:17,nonce}); const bounded=replies();
+                  box.value='ক'.repeat(6000);
+                  f.capture({threadId:17,nonce:'c7e6074b-f723-4c2d-96a8-8064b4081d04'});
+                  const overflow=replies().at(-1), unmodified=box.value.length;
+                  box.value='';box.dispatchEvent(new Event('input'));
+                  f.capture({threadId:17,nonce:'c7e6074b-f723-4c2d-96a8-8064b4081d05'});
+                  return {invalid,hidden,bounded,overflow,unmodified,empty:replies().at(-1)};
+                }""")
+                expect(snapshots['invalid']==[],'challenge requires exact current numeric ID and canonical UUID')
+                expect(snapshots['hidden']==[],'hidden document does not answer draft challenges')
+                expect(snapshots['bounded']==[{'type':'draftSnapshot','threadId':17,'nonce':'c7e6074b-f723-4c2d-96a8-8064b4081d03','text':'শুধু খসড়া\nLiteral draft   '}],'draft capture is immediate, exact and does not send a regular draft or request')
+                expect(snapshots['overflow']=={'type':'draftSnapshot','threadId':17,'nonce':'c7e6074b-f723-4c2d-96a8-8064b4081d04','hasUnsent':True} and snapshots['unmodified']==6000,'oversize UTF-8 draft stays in view and returns only unsent flag')
+                expect(snapshots['empty']=={'type':'draftSnapshot','threadId':17,'nonce':'c7e6074b-f723-4c2d-96a8-8064b4081d05','text':''},'empty visible draft explicitly acknowledged')
                 page.locator('#threads').click(); expect(sent()[-1]=={'type':'threads'},'named picker also opens the native switcher')
                 page.locator('#attach').click(); expect(sent()[-1]=={'type':'attachSelection','threadId':17},'attachment belongs to active local thread')
                 state(threadId=17,threadName='Sidebar notes',entries=switch_rows,draftContext='New file.rs',canApply=True,proposalId='new-edit')

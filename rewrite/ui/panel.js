@@ -246,9 +246,19 @@
     else if (data.notice) status(safeText(data.notice));
     lastAssistant=assistant;
   }
+  function captureDraft(data) {
+    const nonce=data.nonce;
+    if(!ready||document.visibilityState!=='visible'||data.threadId!==threadId||
+       typeof nonce!=='string'||nonce.length!==36||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(nonce))return;
+    // A native palette switch can arrive before the edit debounce. Answer only
+    // this host challenge; never flush, truncate, persist or send the user's input.
+    const snapshot=clip(prompt.value,LIMIT.input);
+    tellThread('draftSnapshot',snapshot.cut?{nonce,hasUnsent:true}:{nonce,text:snapshot.text});
+  }
   window.addEventListener('message',e=>{
     const data=e.data;
     if(data?.type==='state') onState(data);
+    else if(data?.type==='captureDraft') captureDraft(data);
     else if(data?.type==='partial' && busy && streamId && data.streamId===streamId && typeof data.partial==='string') stream(data.partial);
   });
   $('composer').addEventListener('submit',event=>{
