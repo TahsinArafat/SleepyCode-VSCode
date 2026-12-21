@@ -39,6 +39,8 @@ test('selected editing needs same revision, current proposal ID, explicit approv
   const f=fixture(),h=new Controller(f.ctx,f.v);const proposal=()=>{h.proposal={id:'example',selection:selectionOf(f.v),text:'new'};};
   proposal();f.choose(()=> 'Apply edit');await h.apply('old');assert.equal(f.applied(),0);
   f.choose(()=> undefined);await h.apply('example');assert.equal(f.applied(),0);
+  f.choose(()=> 'Discard');await h.apply('example');assert.equal(f.applied(),0);assert.equal(h.proposal,null);
+  f.choose(()=> 'Apply edit');await h.apply('example');assert.equal(f.applied(),0);proposal();
   f.choose(()=>{f.doc.version++;return 'Apply edit';});await h.apply('example');assert.equal(f.applied(),0);
   proposal();f.choose(()=> 'Apply edit');await h.apply('example');assert.equal(f.applied(),1);assert.equal(h.previewTexts.size,0);h.dispose();
 });

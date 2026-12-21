@@ -59,3 +59,18 @@ The actual host module, with the editor SDK mocked and Node permitted only to re
 ### 0.14 reviewed attachments
 
 On macOS arm64, the source checkpoint passed the [reviewed-file integration journey](ATTACHMENTS-JOURNEY.md) with a real Rust session process, a fake editor and no external provider. The first-time welcome shell produced **one 263-byte** state message and no workspace scan, native process, credential read, provider call, watcher or write. The source preview is 7,119 bytes of shell HTML. This is a local protocol/startup check, not end-to-end editor memory or latency. The verified 0.13 package has not been replaced.
+
+
+## 0.15 reviewed edits (Mac ARM64 local source)
+
+The full 0.15 Rust worker suite passed 62 tests and strict Clippy. The actual local
+worker used by the independent editor/account/file scenarios has SHA256
+`54025ce5a88e571783584708765e382eb063a13ca42e4d3bd3303a8008cefd5a`.
+The complete Node suite passed 139 tests; 32 of those exercise account,
+read-only attachment and individual-edit journeys, including real Rust named
+storage. The actual UI assets passed 468 Chromium checks in light, dark/narrow
+and forced-colors layouts. One fresh Node process using the synthetic editor SDK
+sent one 283-byte state on open, with zero child starts, workspace watchers,
+credential reads, writes or provider calls; its shell measured 7,662 bytes.
+This is not a benchmark of VS Code itself. No new 0.15 installer was produced;
+no real profile, provider or model account was used.

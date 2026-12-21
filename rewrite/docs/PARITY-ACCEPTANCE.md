@@ -2,6 +2,10 @@
 
 **Baseline:** `sleepycode-agent` 0.11.1, source revision `80f2563`. This is a reading of the tracked source and its public manifest, not a claim that every old feature works or that the new preview has full parity. The user observed a frozen editor, occasional crashes and a 10–20 GB macOS memory spike. That is the report to fix, not a measurement from this audit.
 
+## 0.15 individually reviewed edits (local source)
+
+Start separately with **Request edits to files…**. A fresh native picker and exact outbound review authorize one request to propose edits, not a write. The core accepts only a strict numbered response for the already selected 1–3 files, with at most 16 KiB of replacement text total. The sidebar receives names/count and an expiring opaque identifier rather than paths to execute or replacement source. No per-file change is made until that exact native diff is reviewed and confirmed. Edits are individual (never all-or-nothing across files), undoable editor operations, not automatic saves, new paths, deletions, shell commands or autonomous workspace changes. Regular **Files…** stays read-only even if the model replies with the same proposal JSON. The [edit journey](../qa/FILE-EDITS-JOURNEY.md) documents synthetic and real boundaries.
+
 ## 0.14 reviewed-file milestone
 
 A user can explicitly choose a bounded group of saved local workspace files. The consent UI shows their exact text and the destination account/model before the user chooses whether to stage them; Send is a separate action. File-only context cannot authorize a write or a replacement suggestion. There is no repository-wide discovery, automatic inclusion, broad read tool, patch application, or migration of old attachments. The previous selected-range diff/review/confirmation path is separate. Tests use only generated local files and mock accounts/providers, not a user's project sources.

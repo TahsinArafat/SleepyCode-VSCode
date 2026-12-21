@@ -30,6 +30,7 @@ class Controller {
     this.previewTexts=new Map();
   }
   refs(){if(!this.fileRefs)this.fileRefs=new (require('./file-controls.cjs').FileControls)(this);return this.fileRefs;}
+  plans(){if(!this.filePlans)this.filePlans=new (require('./file-proposals.cjs').FileProposals)(this);return this.filePlans;}
   book(){
     if(!this.threadBook){
       const {ThreadBook}=require('./threads.cjs');
@@ -98,7 +99,7 @@ class Controller {
     if(this.job||this.applying||this.attaching||this.clearing||this._disposed)return false;
     if(id===(this.named?.id||0)&&!this.failedRestore)return true;
     const unknownDraft=await this.checkDraft();if(this._disposed||this.job)return false;
-    if(unknownDraft||this.draft||this.selection||this.proposal||this.fileRefs?.summary()){
+    if(unknownDraft||this.draft||this.selection||this.proposal||this.fileRefs?.summary()||this.filePlans?.summary()){
       const yes=await this.v.window.showWarningMessage('Switch conversations and discard this unsent draft, attached context or unaccepted edit?',{modal:true},'Switch conversation');
       if(yes!=='Switch conversation'||this._disposed||this.job)return false;
     }
@@ -110,7 +111,7 @@ class Controller {
     let remembered=!!this.c.workspaceState;
     try{await this.c.workspaceState?.update('sleepycoderust.activeThread.v1',target||undefined);}catch{remembered=false;}
     if(this._disposed||this.job)return false;
-    this.fileRefs?.clear();this.killCore();this.closePeek?.();this.closePeek=null;this.proposal=null;this.selection=null;this.draft='';
+    this.fileRefs?.clear();this.filePlans?.clear();this.killCore();this.closePeek?.();this.closePeek=null;this.proposal=null;this.selection=null;this.draft='';
     this.rev=(this.rev||0)+1;this.error='';this.notice=id===0?'Switched to workspace chat.':'Switched to local thread: '+r.thread.name;
     if(id===0){this.named=undefined;this.failedRestore=false;this.setState(r.state);}else this.setThread(r);
     if(!remembered)this.notice+=' The next-start choice could not be saved.';
@@ -168,11 +169,11 @@ class Controller {
     const result=await this.archive().clear();this.notice=result?.cleared?'Local archive cleared.':(require('./archive.cjs').reasonText[result?.reason]||'The archive could not be cleared. No deletion was confirmed.');this.post();
   }
   post(extra={}){
-    this.fileRefs?.invalidate();
+    this.fileRefs?.invalidate();this.filePlans?.invalidate();
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
     this.posting=true;
-    const state={type:'state',fileContext:this.fileRefs?.summary()||null,auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
+    const state={type:'state',fileProposal:this.filePlans?.summary()||null,fileContext:this.fileRefs?.summary()||null,auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
       streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
     const view=this.view;
     Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost());
@@ -204,12 +205,12 @@ class Controller {
   setState(s){const data=validated(s);if(!data)throw new Error('Invalid state from the native core.');this.base=data;}
   cancel(notice='Stopped.'){
     if(this.job?.committing){this.notice='Saving the finished reply to this thread.';this.post();return;}
-    const job=this.job;if(job){job.abort.abort();this.job=null;}
+    const job=this.job;if(job){job.abort.abort();this.job=null;}this.filePlans?.clear();
     if(job?.namedBefore){this.base=job.namedBefore;if(!this.draft)this.draft=job.text;}
     this.killCore();this.proposal=null;this.notice=notice;this.error='';this.post(job?.namedBefore?{recoverDraft:this.draft||''}:{});
   }
   async clear(){
-    if(this.clearing||this.choosing||this.job?.committing)return;this.clearing=true;
+    if(this.clearing||this.choosing||this.applying||this.job?.committing)return;this.clearing=true;
     try{
       await this.load();const answer=await this.v.window.showWarningMessage(this.named?'Clear all saved messages from “'+this.named.name+'”? Its name and other threads are kept.':'Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
       if(answer!=='Clear conversation'||this._disposed)return;await this.load();
@@ -238,7 +239,7 @@ class Controller {
         if(answer!=='Use selection instead'||this.job||this._disposed||startingId!==(this.named?.id||0)||!isCurrent(this.v,snapshot))return;
         this.fileRefs.clear();
       }
-      this.selection=snapshot;this.notice='This selection will be sent to SleepyAI only if you press Send.';this.error='';this.post();
+      this.selection=snapshot;this.filePlans?.clear();this.notice='This selection will be sent to SleepyAI only if you press Send.';this.error='';this.post();
     }finally{this.attaching=false;}
   }
   async send(text,expectedId=this.named?.id||0,fileId=undefined){
@@ -249,7 +250,7 @@ class Controller {
     if((fileId!==undefined&&!ref)||(fileId===undefined&&!!fs?.summary())){
       this.error='The displayed file attachment changed. Review it before sending; no message was sent.';this.post();return;
     }
-    this.error='';this.notice='';this.proposal=null;
+    this.error='';this.notice='';this.proposal=null;this.filePlans?.clear();
     const job={abort:new AbortController(),id:crypto.randomUUID()};this.job=job;this.post();
     const current=()=>this.job===job&&!this._disposed;
     try{
@@ -292,7 +293,13 @@ class Controller {
       }
       const selected=this.selection;const worker=await this.boot();if(!current())return;
       if(ref&&!fs.matches(ref)){this.error='File review changed. Nothing was sent.';return;}
-      const begin=await worker.request('begin',ref?{text,read_only_context:ref.snapshot.text}:{text,context:selected?.text||''});if(!current())return;
+      let beginPayload;
+      if(ref?.intent==='proposeEdits'){
+        job.fileMode=true;job.receipt=this.plans().prepare(ref);
+        if(!job.receipt){this.error='Review these files specifically for edit proposals before sending.';return;}
+        beginPayload={text,edit_files_context:ref.snapshot.text,edit_file_count:ref.snapshot.files.length};
+      }else beginPayload=ref?{text,read_only_context:ref.snapshot.text}:{text,context:selected?.text||''};
+      const begin=await worker.request('begin',beginPayload);if(!current())return;
       if(ref){
         // Entitlement lookup happens asynchronously and may take seconds. Revalidate
         // again now so a save during that wait does not send even the older snapshot.
@@ -304,16 +311,30 @@ class Controller {
       const b=this.deps.bridge||require('./bridge.cjs');
       const reply=await b.inference(this.deps.bin||b.executable(this.c.extensionPath),
           {base_url:API_BASE,api_key:key,model,messages:begin.messages},job.abort.signal,chunk=>{
-            if(!current())return;
+            if(!current()||job.fileMode)return; // proposal JSON stays in the worker, not the sidebar or provisional history
             const next=(job.partial||'')+chunk;
             if(Buffer.byteLength(next)<=24*1024){job.partial=next;this.progress(job);}
           });
       if(!current())return;
       const result=await worker.request('finish',{turn:begin.turn,text:reply});if(!current())return;
+      // The exact native state is the authority for what was stored. For structured
+      // edit proposals only a short human summary belongs in every history surface.
+      const storedReply=job.fileMode&&typeof result.displayReply==='string'?result.displayReply:reply;
+      if(job.fileMode){
+        const entries=result?.state?.entries;
+        if(typeof storedReply!=='string'||!Array.isArray(entries)||entries.at(-1)?.role!=='assistant'||entries.at(-1).text!==storedReply||
+           (result.fileEdits!==undefined&&(typeof result.displayReply!=='string'||!result.displayReply.trim()||Buffer.byteLength(result.displayReply)>512))){
+          throw Error('Invalid file proposal result.');
+        }
+      }
       if(job.namedMeta){
-        job.committing=true;const saved=await this.book().call('complete',{...job.namedMeta,user:text,assistant:reply});job.committing=false;
+        job.committing=true;const saved=await this.book().call('complete',{...job.namedMeta,user:text,assistant:storedReply});job.committing=false;
         if(!current())return;this.setThread(saved);job.namedSaved=true;this.killCore(); // next turn must use the exact committed whole-pair window
-      }else{this.setState(result.state);this.persist();this.appendArchive('assistant',reply);}
+      }else{this.setState(result.state);this.persist();this.appendArchive('assistant',storedReply);}
+      if(job.fileMode&&result.fileEdits!==undefined){
+        if(this.filePlans?.finish(job.receipt,result.fileEdits))this.notice='Edits were proposed, not applied. Compare and approve each file separately.';
+        else this.notice='This proposal is no longer available for review. No file was changed.';
+      }
       if(selected && isCurrent(this.v,selected) && typeof result.replacement==='string'){
         this.proposal={id:crypto.randomUUID(),selection:selected,text:result.replacement};
       }
@@ -332,7 +353,7 @@ class Controller {
       // Do not leak error bodies, prompts, endpoints or credentials from external sources.
       const message=String(e?.message||'');
       this.error=/^(Core rejected this request \([a-z_]+\)\.|Native core stopped\.|The request |The native model transport |The provider |The native core |Invalid provider |The provider reply |The request failed\.)/.test(message)?message.slice(0,160):'SleepyCode could not complete this request. Check your account, available model and platform build.';
-    }finally{if(current()){this.job=null;this.rest();this.post(job.namedBefore&&!job.namedSaved?{recoverDraft:this.draft||''}:{});}}
+    }finally{if(job.receipt)this.filePlans?.release(job.receipt);if(current()){this.job=null;this.rest();this.post(job.namedBefore&&!job.namedSaved?{recoverDraft:this.draft||''}:{});}}
   }
   async apply(id){
     const p=this.proposal;if(!p||p.id!==id||this.applying||this.job)return;
@@ -345,7 +366,9 @@ class Controller {
       await v.commands.executeCommand('vscode.diff',before,after,'SleepyCode · selected code ↔ proposed replacement',{preview:true});
       // This consent is deliberately non-modal: users must be able to scroll the diff before choosing.
       const yes=await v.window.showInformationMessage('Review the diff. When ready, apply this replacement to the original selection.','Apply edit','Discard');
-      if(yes!=='Apply edit'||this.proposal!==p||this._disposed)return;
+      if(this.proposal!==p||this._disposed)return;
+      if(yes==='Discard'){this.proposal=null;this.notice='Selection proposal discarded. Nothing was changed.';return;}
+      if(yes!=='Apply edit')return;
       if(!isCurrent(v,p.selection)){this.notice='Document changed. No edit was made.';this.proposal=null;return;}
       const ed=await v.window.showTextDocument(p.selection.doc,{preview:false,preserveFocus:false});
       if(this.proposal!==p||this._disposed||ed.document!==p.selection.doc||!isCurrent(v,p.selection)){this.notice='No edit: the document changed.';this.proposal=null;return;}
@@ -354,6 +377,7 @@ class Controller {
     }finally{this.previewTexts.delete(before.toString());this.previewTexts.delete(after.toString());this.applying=false;this.post();}
   }
   resolveWebviewView(view){
+    if(this.view&&this.view!==view){this.fileRefs?.clear();this.filePlans?.clear();}
     this.viewsCleanup.forEach(d=>d.dispose());this.viewsCleanup=[];this.view=view;
     const v=this.v,resource=v.Uri.joinPath(this.c.extensionUri,'rewrite','ui');
     view.webview.options={enableScripts:true,localResourceRoots:[resource]};
@@ -363,7 +387,7 @@ class Controller {
       const p=this.draftCheck;if(!p||p.view!==view||p.nonce!==m.nonce||p.id!==m.threadId)return;
       if(m.hasUnsent===true){p.finish(true);return;}
       if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT){this.draft=m.text;p.finish(false);}
-    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId,m.fileId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachFiles:()=>this.refs().choose(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
+    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId,m.fileId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachFiles:()=>this.refs().choose(),prepareFileEdits:()=>this.refs().choose('proposeEdits'),reviewFileEdits:m=>this.filePlans?.review(m.id),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
       if(!['ready','signIn','cancelSignIn','reopenSignIn','selectModel','account','threads'].includes(m.type)){
@@ -372,14 +396,14 @@ class Controller {
       }
       Promise.resolve(handlers[m.type](m)).catch(()=>{this.error='This action did not complete.';this.post();});
     }),view.onDidDispose(()=>{if(this.view===view){
-      this.fileRefs?.clear();this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
+      this.fileRefs?.clear();this.filePlans?.clear();this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
       for(const d of listeners)d.dispose();
     }}));
     if(typeof view.onDidChangeVisibility==='function')this.viewsCleanup.push(view.onDidChangeVisibility(()=>{
-      if(this.view===view&&view.visible===false){this.fileRefs?.clear();this.post();}
+      if(this.view===view&&view.visible===false){this.fileRefs?.clear();this.filePlans?.clear();this.post();}
     }));
   }
-  dispose(){this._disposed=true;this.fileRefs?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
@@ -390,6 +414,8 @@ function activate(c) {
   for(const action of ['signIn','signOut','selectModel'])reg('sleepycoderust.'+action,()=>h.accountAction(action));
   reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
   reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());reg('sleepycoderust.attachFiles',()=>h.refs().choose());
+  reg('sleepycoderust.prepareFileEdits',()=>h.refs().choose('proposeEdits'));
+  reg('sleepycoderust.reviewFileEdits',()=>{const p=h.filePlans?.summary();if(p)return h.filePlans.review(p.id);});
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }

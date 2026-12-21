@@ -1,8 +1,8 @@
 {
   "name": "sleepycode-rust-preview",
   "displayName": "SleepyCode (Rust Preview)",
-  "description": "A lightweight Rust-backed coding assistant with SleepyAI sign-in, bounded chat, reviewed file references and editable selections.",
-  "version": "0.14.0",
+  "description": "A Rust-backed SleepyAI coding assistant with account sign-in, bounded chat and optional per-file edit review.",
+  "version": "0.15.0",
   "publisher": "TahsinArafat",
   "license": "MIT",
   "engines": {
@@ -112,6 +112,14 @@
       {
         "command": "sleepycoderust.attachFiles",
         "title": "SleepyCode Rust: Review Files for This Message"
+      },
+      {
+        "command": "sleepycoderust.prepareFileEdits",
+        "title": "SleepyCode Rust: Request Edits to Chosen Files"
+      },
+      {
+        "command": "sleepycoderust.reviewFileEdits",
+        "title": "SleepyCode Rust: Review Proposed File Edits"
       }
     ],
     "keybindings": [

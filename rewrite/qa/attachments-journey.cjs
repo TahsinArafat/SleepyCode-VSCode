@@ -343,7 +343,8 @@ test('real picker, exact read-only review, separate Send and one-shot context', 
     await f.idle();
     const meta = w.state().fileContext;
     assert.match(meta.id,/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
-    assert.deepEqual(Object.keys(meta).sort(),['bytes','count','id','names']);
+    assert.deepEqual(Object.keys(meta).sort(),['bytes','count','id','intent','names']);
+    assert.equal(meta.intent,'read','a read-only attachment cannot request edit proposals');
     assert.equal(meta.count,2);
     assert(meta.bytes >= Buffer.byteLength(SAMPLE)+Buffer.byteLength(GUIDE) && meta.bytes <= 16*1024);
     assert.deepEqual([...meta.names].sort(),['document.ts','guide.md']);
