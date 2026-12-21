@@ -3,7 +3,7 @@
   'use strict';
   const host = acquireVsCodeApi();
   const $ = id => document.getElementById(id);
-  const thread = $('thread'), messages = $('messages'), prompt = $('prompt'), picker = $('threads');
+  const thread = $('thread'), messages = $('messages'), prompt = $('prompt'), picker = $('threads'), historyButton=$('threadHistory');
   const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {ignoreBOM:true});
   const LIMIT = {turns:32, input:16384, reply:24576, history:65536};
   const fence = String.fromCharCode(96).repeat(3);
@@ -11,9 +11,11 @@
   let proposal = '', attached = false, inputBytes = 0, composition = false;
   let selectedRangeLabel='', fileAttachment=null, fileProposal=null;
   let threadId=0, threadName='';
-  let auth={status:'signedOut'}, seenSession=false, readingLocal=false, hasLocalHistory=false;
+  let auth={status:'signedOut'}, seenSession=false, readingLocal=false, hasLocalHistory=false, historyBusy=false;
   const chatOpen=()=>auth.status==='signedIn';
   const localAvailable=()=>hasLocalHistory&&(auth.status==='signedOut'||auth.status==='unavailable');
+  const historyVisible=()=>threadId>0&&hasLocalHistory&&(chatOpen()||readingLocal);
+  const canOpenHistory=()=>ready&&historyVisible()&&!historyBusy&&!busy&&sendPending===null&&document.visibilityState==='visible';
   let hostError = '', localError = '', forceBottom = false, lastAssistant = '';
   let logicalCount=0, sentAtCount=0, draftTimer=0, syncedDraft='', locallyEdited=false;
   let streamId='', partialFrame=0, nextPartial='', paintedPartial='';
@@ -41,6 +43,15 @@
       detail:clean(raw?.detail,420),label:status==='signedIn'?clean(raw?.label,128):'',
       plan:status==='signedIn'?clean(raw?.plan,64):'',model:status==='signedIn'?clean(raw?.model,128):''};
   }
+  function threadHistoryControls() {
+    const hidden=!historyVisible(), disabled=!canOpenHistory(), waiting=busy||sendPending!==null;
+    const label=hidden?'Thread history':'Thread history: '+threadName;
+    const title=hidden?'':historyBusy?'A thread history action is already open.':waiting?'Wait for the reply before opening thread history.':'Search or export this local thread: '+threadName;
+    if(historyButton.hidden!==hidden)historyButton.hidden=hidden;
+    if(historyButton.disabled!==disabled)historyButton.disabled=disabled;
+    if(historyButton.getAttribute('aria-label')!==label)historyButton.setAttribute('aria-label',label);
+    if(historyButton.title!==title)historyButton.title=title;
+  }
   function renderAuth() {
     const connected=chatOpen(), pending=auth.status==='signingIn', checking=auth.status==='checking';
     const unavailable=auth.status==='unavailable';
@@ -48,10 +59,12 @@
     const summary=checking?'Checking whether this editor is signed in.':pending?'Approve the request in your browser, then return here.':unavailable?'SleepyCode can’t connect to account sign-in right now.':'Ask about your code, review a change, or get help with an edit.';
     if(!localAvailable()) readingLocal=false;
     $('authGate').hidden=connected||readingLocal;
-    $('headerActions').hidden=$('sessionTools').hidden=$('threadTools').hidden=$('dock').hidden=!connected;
-    $('localBar').hidden=!readingLocal; thread.hidden=!connected&&!readingLocal;
+    $('headerActions').hidden=$('sessionTools').hidden=$('dock').hidden=picker.hidden=!connected;
+    $('threadTools').hidden=thread.hidden=!connected&&!readingLocal;
+    $('localBar').hidden=!readingLocal; threadHistoryControls();
     $('openLocal').hidden=!localAvailable();
     setText($('localName'),threadName);
+    if($('localName').title!==threadName)$('localName').title=threadName;
     setText($('authTitle'),title); setText($('authSummary'),summary);
     $('authActions').hidden=checking||unavailable;
     $('signIn').hidden=pending||checking||unavailable; $('signIn').disabled=!ready||auth.status!=='signedOut';
@@ -254,6 +267,7 @@
     $('reviewFileEdits').disabled=picker.disabled||!auth.model||!fileProposal;
     $('selectModel').disabled=picker.disabled; $('account').disabled=!ready||!chatOpen()||busy;
     if(ready) picker.title=threadName+' · '+(picker.disabled?'Wait for the request or press Stop before switching.':'Manage chats and threads');
+    threadHistoryControls();
   }
   function controls() {
     $('send').hidden=busy; $('cancel').hidden=!busy; prompt.disabled=!ready||!chatOpen();
@@ -349,7 +363,7 @@
     }
     setShownText($('notice'),safeText(data.notice));
     $('cancel').disabled=false;
-    hasLocalHistory=window.items.length>0;
+    hasLocalHistory=window.items.length>0; historyBusy=data.historyBusy===true;
     const authTitle=renderAuth();
     stream(hasPartial ? data.partial : ''); controls();
     if(before!==auth.status && (focusWasInAuth||(!connected&&before==='signedIn'&&focusWasInChat))) {
@@ -421,6 +435,11 @@
     if(!$('openLocal').hidden)$('openLocal').focus();
   });
   picker.addEventListener('click',()=>{if(!picker.disabled){flushDraft();tell('threads');}});
+  historyButton.addEventListener('click',()=>{
+    // The native chooser owns searches, results, export and destination approval.
+    // Only the current visible local thread ID crosses this view boundary.
+    if(canOpenHistory()&&!historyButton.disabled)tellThread('threadHistory');
+  });
   $('attach').addEventListener('click',()=>{if(ready&&chatOpen()&&!busy)tellThread('attachSelection');});
   $('attachFiles').addEventListener('click',()=>{
     if(ready&&chatOpen()&&auth.model&&!busy&&sendPending===null&&!$('attachFiles').disabled)tellThread('attachFiles');
@@ -444,7 +463,7 @@
     flushDraft();
     if(fileAttachment||fileProposal){showAttachments(selectedRangeLabel,null);showFileProposal(null);checkInput();}
   }
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)hideView();});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)hideView();threadHistoryControls();});
   window.addEventListener('pagehide',()=>{hideView();clearTimeout(acknowledgementTimer);if(partialFrame)cancelAnimationFrame(partialFrame);},{once:true});
   tell('ready');
 })();

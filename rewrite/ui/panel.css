@@ -23,8 +23,11 @@ svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.55;strok
 .masthead{flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line)}
 .wordmark,.header-actions,.compose-actions,.hint-row,.edit-bar{display:flex;align-items:center;gap:6px;min-width:0}
 .wordmark{gap:8px}.wordmark h1{font-size:14px;line-height:1.1;letter-spacing:-.035em;font-weight:650;margin:0}.brand-mark{width:23px;height:23px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 42%,transparent);border-radius:6px;background:color-mix(in srgb,var(--accent) 13%,transparent);color:var(--accent)}
-.thread-tools{flex:none;padding:5px 12px;border-bottom:1px solid var(--line)}
-.thread-picker{display:flex;align-items:center;gap:7px;width:100%;min-width:0;min-height:26px;padding:3px 6px;text-align:start;color:var(--fg)}
+.thread-tools{display:flex;flex:none;align-items:center;gap:5px;min-width:0;padding:5px 12px;border-bottom:1px solid var(--line)}
+.thread-tools .local-bar{flex:1 1 auto;min-width:0;padding:0;border:0}
+.thread-history{display:inline-flex;align-items:center;justify-content:center;flex:none;gap:5px;min-height:26px;padding:3px 6px;white-space:nowrap;color:var(--accent)}
+.thread-history svg{width:14px;height:14px}.history-narrow{display:none}
+.thread-picker{display:flex;flex:1 1 0;align-items:center;gap:7px;min-width:0;min-height:26px;padding:3px 6px;text-align:start;color:var(--fg)}
 .thread-picker svg{width:14px;height:14px;color:var(--dim)}
 .thread-kind{flex:none;color:var(--dim);font-size:9px;letter-spacing:.08em;font-weight:650}
 .thread-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
@@ -93,7 +96,8 @@ textarea:focus-visible{outline:0}textarea::placeholder{color:var(--vscode-input-
 .feedback.problem{border-color:var(--vscode-errorForeground,#ef8d88);background:var(--vscode-inputValidation-errorBackground,var(--bg))}
 .edit-bar{padding:0 0 6px}.edit-bar button{color:var(--accent)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media(max-width:255px){.masthead{padding-inline:8px}.header-actions{gap:1px}.dock{padding-inline:6px}.thread-tools,.session-tools,.local-bar{padding-inline:6px}.identity{max-width:54%}.hint-row{font-size:9px}.starters{gap:4px}.attach,.send,.cancel{padding-inline:4px}.compose-actions{column-gap:2px}.compose-actions button{font-size:.93em;padding-inline:3px;gap:3px}.compose-actions .spacer,.attach svg,#fileNames{display:none}.compose-actions .send,.compose-actions .cancel{margin-inline-start:auto}.optional-hint{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
+@media(max-width:255px){.masthead{padding-inline:8px}.header-actions{gap:1px}.dock{padding-inline:6px}.thread-tools,.session-tools,.local-bar{padding-inline:6px}.identity{max-width:54%}.thread-history{padding-inline:5px;font-size:.9em}.hint-row{font-size:9px}.starters{gap:4px}.attach,.send,.cancel{padding-inline:4px}.compose-actions{column-gap:2px}.compose-actions button{font-size:.93em;padding-inline:3px;gap:3px}.compose-actions .spacer,.attach svg,#fileNames{display:none}.compose-actions .send,.compose-actions .cancel{margin-inline-start:auto}.optional-hint{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
+@media(max-width:360px){.history-wide,.thread-history svg{display:none}.history-narrow{display:inline}}
 @media(max-height:380px){#welcome{margin-top:3px}.masthead{padding-block:3px}.thread-tools,.session-tools{padding-block:2px}.auth-content{margin-block:6px 12px}textarea{min-height:28px;max-height:55px}.dock{padding-block:2px}}
 .vscode-high-contrast button,.vscode-high-contrast-light button{border-color:var(--vscode-contrastBorder,currentColor)}
 @media(forced-colors:active){button,.brand-mark,#composer,.message-body pre{border:1px solid ButtonText}.byline:before,.waiting span{background:CanvasText}}

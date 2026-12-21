@@ -46,12 +46,16 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
     <div class="identity"><span class="identity-dot" aria-hidden="true"></span><span id="accountLabel" class="account-label" dir="auto"></span><span id="plan" class="plan" hidden></span></div>
     <button id="selectModel" class="model-button" type="button"><span id="modelLabel" dir="auto">Choose model</span><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 8 4 4 4-4"/></svg></button>
   </div>
-  <div id="localBar" class="local-bar" hidden><div><strong id="localName"></strong><small>Local history · Read only</small></div><button id="localBack" class="secondary" type="button">Back to sign-in</button></div>
   <div id="threadTools" class="thread-tools" hidden>
+    <div id="localBar" class="local-bar" hidden><div><strong id="localName"></strong><small>Local history · Read only</small></div><button id="localBack" class="secondary" type="button">Back to sign-in</button></div>
     <button id="threads" class="thread-picker" type="button" aria-label="Chat context loading" disabled>
       <span id="threadKind" class="thread-kind" aria-hidden="true">CHAT</span>
       <span id="threadName" class="thread-name" dir="auto">Loading chat…</span>
       <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 8 4 4 4-4"/></svg>
+    </button>
+    <button id="threadHistory" class="thread-history secondary" type="button" aria-label="Thread history" disabled hidden>
+      <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4 8a6 6 0 1 1 0 4m0-7v3h3m3-2v4l2 1.5"/></svg>
+      <span class="history-wide">Thread history…</span><span class="history-narrow">History…</span>
     </button>
   </div>
   <main id="thread" tabindex="0" aria-label="Conversation" hidden>
