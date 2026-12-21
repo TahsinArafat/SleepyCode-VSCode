@@ -40,7 +40,7 @@ class Controller {
   appendArchive(role,text){
     if(!this.archiveEnabled())return;
     this.archive().append({role,text,at:Date.now()}).then(r=>{
-      if(r?.saved===false&&!this._disposed){this.notice='This turn was not archived. The live conversation still works.';this.post();}
+      if(r?.saved===false&&!this._disposed){this.notice=(require('./archive.cjs').reasonText[r.reason]||'This turn was not archived.')+' The live conversation still works.';this.post();}
     }).catch(()=>{if(!this._disposed){this.notice='Could not append to the optional local archive.';this.post();}});
   }
   async showArchive(){
@@ -50,18 +50,29 @@ class Controller {
   async clearArchive(){
     if(!this.c.storageUri?.fsPath)return;
     if(await this.v.window.showWarningMessage('Permanently clear only this workspace’s Rust-preview archive? This does not touch your current chat or legacy history.',{modal:true},'Clear local archive')!=='Clear local archive')return;
-    const result=await this.archive().clear();this.notice=result?.cleared?'Local archive cleared.':'The archive could not be cleared. No deletion was confirmed.';this.post();
+    const result=await this.archive().clear();this.notice=result?.cleared?'Local archive cleared.':(require('./archive.cjs').reasonText[result?.reason]||'The archive could not be cleared. No deletion was confirmed.');this.post();
   }
   post(extra={}){
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
     this.posting=true;
     const state={type:'state',...this.base,busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
-      partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
+      streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
     const view=this.view;
-    Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>{
-      this.posting=false;const more=this.nextPost;this.nextPost=null;if(more)this.post(more);
-    });
+    Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost());
+  }
+  afterPost(){
+    this.posting=false;const more=this.nextPost,p=this.partialDue;this.nextPost=null;this.partialDue=null;
+    if(more)this.post(more);else if(p&&p===this.job)this.progress(p);
+  }
+  progress(job){
+    if(this.job!==job||this._disposed||!this.view)return;
+    if(this.posting){this.partialDue=job;return;}
+    this.posting=true;
+    // No replay of the 64-KiB transcript for every chunk. The current provisional
+    // string lets a coalesced update replace its predecessor without replay queues.
+    Promise.resolve(this.view.webview.postMessage({type:'partial',streamId:job.id,partial:job.partial||''}))
+      .catch(()=>{}).finally(()=>this.afterPost());
   }
   async configure(){
     if(this.configuring||this.job||this._disposed)return;this.configuring=true;
@@ -123,7 +134,7 @@ class Controller {
     if(!this.v.workspace.isTrusted){this.error='Trust this workspace before sending a model request.';this.post();return;}
     if(typeof text!=='string'||!text.trim()||text.length>LIMIT||Buffer.byteLength(text)>LIMIT){this.error='Messages must be between 1 byte and 16 KiB.';this.post();return;}
     this.error='';this.notice='';this.proposal=null;
-    const job={abort:new AbortController()};this.job=job;this.post();
+    const job={abort:new AbortController(),id:crypto.randomUUID()};this.job=job;this.post();
     const current=()=>this.job===job&&!this._disposed;
     try{
       await this.load();if(!current())return;
@@ -141,7 +152,7 @@ class Controller {
           {base_url:API_BASE,api_key:key,model,messages:begin.messages},job.abort.signal,chunk=>{
             if(!current())return;
             const next=(job.partial||'')+chunk;
-            if(Buffer.byteLength(next)<=24*1024){job.partial=next;this.post();}
+            if(Buffer.byteLength(next)<=24*1024){job.partial=next;this.progress(job);}
           });
       if(!current())return;
       const result=await worker.request('finish',{turn:begin.turn,text:reply});if(!current())return;
@@ -166,7 +177,8 @@ class Controller {
       if(!isCurrent(v,p.selection)){this.proposal=null;this.notice='The original document changed; this edit cannot be applied.';return;}
       this.previewTexts.set(before.toString(),p.selection.text);this.previewTexts.set(after.toString(),p.text);
       await v.commands.executeCommand('vscode.diff',before,after,'SleepyCode · selected code ↔ proposed replacement',{preview:true});
-      const yes=await v.window.showInformationMessage('Apply the reviewed replacement to the original selection?',{modal:true},'Apply edit');
+      // This consent is deliberately non-modal: users must be able to scroll the diff before choosing.
+      const yes=await v.window.showInformationMessage('Review the diff. When ready, apply this replacement to the original selection.','Apply edit','Discard');
       if(yes!=='Apply edit'||this.proposal!==p||this._disposed)return;
       if(!isCurrent(v,p.selection)){this.notice='Document changed. No edit was made.';this.proposal=null;return;}
       const ed=await v.window.showTextDocument(p.selection.doc,{preview:false,preserveFocus:false});
@@ -185,7 +197,10 @@ class Controller {
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
       Promise.resolve(handlers[m.type](m)).catch(()=>{this.error='This action did not complete.';this.post();});
-    }),view.onDidDispose(()=>{if(this.view===view){this.view=null;this.proposal=null;this.selection=null;}}));
+    }),view.onDidDispose(()=>{if(this.view===view){
+      this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
+      for(const d of listeners)d.dispose();
+    }}));
   }
   dispose(){this._disposed=true;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }

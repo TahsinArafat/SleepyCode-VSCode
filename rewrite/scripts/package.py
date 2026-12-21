@@ -57,7 +57,12 @@ def main():
     if t not in TARGETS:raise SystemExit(f'Unsupported native target: {t}')
     target=TARGETS[t];common=['--manifest-path',str(CARGO),'--locked']+(['--offline'] if a.offline else [])
     build=['cargo','build','--release']+common+(['--target',t] if a.target else [])
-    subprocess.check_call(build,cwd=ROOT)
+    # Compiler panic locations can retain a developer's absolute Cargo cache paths
+    # even with stripped symbols. Remap before linking, and reject any leftovers.
+    env=dict(os.environ)
+    flags=env.get('CARGO_ENCODED_RUSTFLAGS','')
+    env['CARGO_ENCODED_RUSTFLAGS']='\x1f'.join(x for x in (flags,'--remap-path-prefix='+str(Path.home())+'=/build/home','--remap-path-prefix='+str(ROOT)+'=/build/sleepycode') if x)
+    subprocess.check_call(build,cwd=ROOT,env=env)
     meta=json.loads(command(['cargo','metadata','--format-version','1','--filter-platform',t]+common))
     exe='sleepycore.exe' if target.startswith('win32') else 'sleepycore'
     binary=Path(meta['target_directory']);binary=(binary/t if a.target else binary)/'release'/exe
@@ -65,15 +70,21 @@ def main():
         version=command([binary,'--version']).strip()
         if version!='sleepycore 0.12.0 protocol=1':raise SystemExit('Unexpected native core version')
     p=json.loads((ROOT/'package.json').read_text());p.pop('scripts',None)
-    known=['rewrite/host/extension.cjs','rewrite/host/store.cjs','rewrite/host/bridge.cjs','rewrite/host/archive.cjs','rewrite/legacy-import/bridge.cjs','rewrite/ui/template.cjs','rewrite/ui/panel.js','rewrite/ui/panel.css','media/icon.png','media/sleepycode-o.svg']
+    known=['rewrite/host/extension.cjs','rewrite/host/store.cjs','rewrite/host/bridge.cjs','rewrite/host/archive.cjs','rewrite/docs/PARITY-ACCEPTANCE.md','rewrite/qa/RESULTS.md','rewrite/legacy-import/README.md','rewrite/legacy-import/bridge.cjs','rewrite/ui/template.cjs','rewrite/ui/panel.js','rewrite/ui/panel.css','media/icon.png','media/sleepycode-o.svg']
     files={'extension/'+name:(ROOT/name).read_bytes() for name in known}
     files['extension/package.json']=(json.dumps(p,separators=(',',':'),ensure_ascii=False)+'\n').encode()
     files['extension/readme.md']=(ROOT/'README.md').read_bytes();files['extension/LICENSE.txt']=(ROOT/'LICENSE').read_bytes()
     files['extension/THIRD-PARTY-NOTICES.txt']=notices(meta)
     bin_path='extension/rewrite/bin/'+target+'/'+exe
-    files[bin_path]=binary.read_bytes();label=(json.dumps({'target':target},separators=(',',':'))+'\n').encode()
+    files[bin_path]=binary.read_bytes()
+    if str(Path.home()).encode() in files[bin_path] or str(ROOT).encode() in files[bin_path]:
+        raise SystemExit('Private build path in native binary; not packaging')
+    label=(json.dumps({'target':target},separators=(',',':'))+'\n').encode()
     files['extension/rewrite/bin/platform.json']=label
     files['extension.vsixmanifest'],files['[Content_Types].xml']=manifests(p,target)
+    for name,raw in files.items():
+        if str(Path.home()).encode() in raw or str(ROOT).encode() in raw:
+            raise SystemExit('Private build path in '+name+'; not packaging')
     output=ROOT/'artifacts'/'rust-preview';output.mkdir(parents=True,exist_ok=True)
     package=output/(p['name']+'-'+p['version']+'-'+target+'.vsix')
     tmp=package.with_suffix('.vsix.tmp')
