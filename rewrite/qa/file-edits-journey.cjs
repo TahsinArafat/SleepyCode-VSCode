@@ -497,16 +497,23 @@ test('fresh proposal consent, two target diffs, one explicit unsaved edit, separ
 
 test('cancelling proposal intent and withholding trust do not authorize anything',async()=>{
   await withFixture(async(f,w)=>{
+    const trusted=w.state();
     f.sdk.workspace.isTrusted=false;
-    const beforeTrust=w.state();
-    w.send({type:'prepareFileEdits',threadId:0},beforeTrust); await f.idle();
+    w.send({type:'prepareFileEdits',threadId:0},trusted);
+    await until(()=>w.state().historyMode==='sessionOnly'&&w.state().historyEpoch>trusted.historyEpoch,'renderer automatically follows trust loss');
+    assert.notEqual(w.state().historyViewId,trusted.historyViewId);
     assert.deepEqual(f.pickers,[]);
+    const untrusted=w.state();
     f.sdk.workspace.isTrusted=true;
-    // Reopening the sidebar requests a fresh presentation after trust changes.
-    w.send({type:'ready'});
-    await until(()=>w.state().historyMode==='private'&&w.state().historyViewId!==beforeTrust.historyViewId,'fresh private scope after restoring trust');
     f.prepareDecision='Cancel';
-    w.send({type:'prepareFileEdits',threadId:0},beforeTrust); await f.idle();
+    // No ready/reset message: the obsolete action is rejected, but its scope
+    // check must still give the existing renderer a usable replacement state.
+    w.send({type:'prepareFileEdits',threadId:0},untrusted);
+    await until(()=>w.state().historyMode==='private'&&w.state().historyEpoch>untrusted.historyEpoch,'renderer automatically follows restored trust');
+    assert.notEqual(w.state().historyViewId,untrusted.historyViewId);
+    assert.notEqual(w.state().historyViewId,trusted.historyViewId);
+    assert.deepEqual(f.pickers,[],'the rejected scope-change action was never replayed');
+    w.send({type:'prepareFileEdits',threadId:0},trusted); await f.idle();
     assert.deepEqual(f.pickers,[],'the reclaimed grant never makes its old presentation valid again');
     w.send({type:'prepareFileEdits',threadId:0});
     await until(()=>f.previews.length===1,'explicit scope preview opened');
