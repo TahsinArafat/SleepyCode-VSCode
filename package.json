@@ -1,5 +1,5 @@
 {
-  "name": "sleepycode-agent",
+  "name": "sleepycode-rust-preview",
   "displayName": "SleepyCode (Rust Preview)",
   "description": "A lightweight Rust-backed coding assistant. Chat, attach selected code and review edits without loading your workspace.",
   "version": "0.12.0",
@@ -30,82 +30,101 @@
     }
   },
   "activationEvents": [
-    "onView:sleepycode.chat"
+    "onView:sleepycoderust.chat"
   ],
   "main": "./rewrite/host/extension.cjs",
   "contributes": {
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "sleepycode",
-          "title": "SleepyCode",
+          "id": "sleepycoderust",
+          "title": "SleepyCode Rust Preview",
           "icon": "media/sleepycode-o.svg"
         }
       ]
     },
     "views": {
-      "sleepycode": [
+      "sleepycoderust": [
         {
           "type": "webview",
-          "id": "sleepycode.chat",
-          "name": "SleepyCode"
+          "id": "sleepycoderust.chat",
+          "name": "Rust Chat"
         }
       ]
     },
     "commands": [
       {
-        "command": "sleepycode.openChat",
-        "title": "SleepyCode: Open Chat"
+        "command": "sleepycoderust.openChat",
+        "title": "SleepyCode Rust: Open Chat"
       },
       {
-        "command": "sleepycode.focus",
-        "title": "SleepyCode: Focus Chat"
+        "command": "sleepycoderust.focus",
+        "title": "SleepyCode Rust: Focus Chat"
       },
       {
-        "command": "sleepycode.settings",
-        "title": "SleepyCode: Configure Model and API Key"
+        "command": "sleepycoderust.settings",
+        "title": "SleepyCode Rust: Configure Model and API Key"
       },
       {
-        "command": "sleepycode.settingsWindow",
-        "title": "SleepyCode: Configure Provider"
+        "command": "sleepycoderust.settingsWindow",
+        "title": "SleepyCode Rust: Configure Provider"
       },
       {
-        "command": "sleepycode.signIn",
-        "title": "SleepyCode: Set SleepyAI API Key"
+        "command": "sleepycoderust.signIn",
+        "title": "SleepyCode Rust: Set SleepyAI API Key"
       },
       {
-        "command": "sleepycode.clear",
-        "title": "SleepyCode: Clear This Conversation"
+        "command": "sleepycoderust.clear",
+        "title": "SleepyCode Rust: Clear This Conversation"
       },
       {
-        "command": "sleepycode.chat.stop",
-        "title": "SleepyCode: Stop Request"
+        "command": "sleepycoderust.chat.stop",
+        "title": "SleepyCode Rust: Stop Request"
       },
       {
-        "command": "sleepycode.attachSelection",
-        "title": "SleepyCode: Attach Selected Code"
+        "command": "sleepycoderust.attachSelection",
+        "title": "SleepyCode Rust: Attach Selected Code"
       },
       {
-        "command": "sleepycode.previewLegacyHistory",
-        "title": "SleepyCode: Preview Legacy Conversation"
+        "command": "sleepycoderust.previewLegacyHistory",
+        "title": "SleepyCode Rust: Preview Legacy Conversation"
+      },
+      {
+        "command": "sleepycoderust.openHistory",
+        "title": "SleepyCode Rust: Browse Local Archive"
+      },
+      {
+        "command": "sleepycoderust.clearArchive",
+        "title": "SleepyCode Rust: Clear Local Archive"
       }
     ],
     "keybindings": [
       {
-        "command": "sleepycode.chat.stop",
+        "command": "sleepycoderust.chat.stop",
         "key": "ctrl+alt+period",
         "mac": "cmd+alt+period",
-        "when": "view == sleepycode.chat"
+        "when": "view == sleepycoderust.chat"
       }
     ],
     "menus": {
       "editor/context": [
         {
-          "command": "sleepycode.attachSelection",
+          "command": "sleepycoderust.attachSelection",
           "when": "editorHasSelection && isWorkspaceTrusted && resourceScheme == file",
           "group": "navigation@97"
         }
       ]
+    },
+    "configuration": {
+      "title": "SleepyCode Rust Preview",
+      "properties": {
+        "sleepycoderust.archiveHistory": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Opt in to a local, paged archive of new turns on this extension host. Old SleepyCode history and attached selection snapshots are not archived."
+        }
+      }
     }
   },
   "scripts": {

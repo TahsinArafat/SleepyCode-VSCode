@@ -1,5 +1,6 @@
 'use strict';
 const fs=require('node:fs/promises');
+const {constants}=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const CAP=72*1024;
@@ -16,7 +17,9 @@ class Store {
     if(!this.name)return empty();
     let fd;try{
       const st=await fs.lstat(this.name);if(!st.isFile()||st.size>CAP)return empty();
-      fd=await fs.open(this.name,'r');const b=Buffer.alloc(CAP+1);let n=0;
+      fd=await fs.open(this.name,constants.O_RDONLY|(constants.O_NOFOLLOW||0));
+      const opened=await fd.stat();if(!opened.isFile()||opened.size>CAP||opened.dev!==st.dev||opened.ino!==st.ino)return empty();
+      const b=Buffer.alloc(CAP+1);let n=0;
       while(n<b.length){const v=await fd.read(b,n,b.length-n,null);if(!v.bytesRead)break;n+=v.bytesRead;}
       if(n>CAP)return empty();
       return validated(JSON.parse(b.toString('utf8',0,n)))||empty();

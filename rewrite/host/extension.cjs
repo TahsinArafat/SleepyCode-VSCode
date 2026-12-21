@@ -4,8 +4,8 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {Store,empty,validated}=require('./store.cjs');
 const API_BASE='https://www.sleepyai.org/api/v1';
-const KEY='sleepycode.rust.sleepyai.key.v1';
-const MODEL='sleepycode.rust.sleepyai.model.v1';
+const KEY='sleepycoderust.rust.sleepyai.key.v1';
+const MODEL='sleepycoderust.rust.sleepyai.model.v1';
 const LIMIT=16*1024;
 const blockedName=/(?:^|[/\\])(?:\.[^/\\]+|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.[^/\\]+)?|[^/\\]*\.(?:pem|p12|pfx|key|jks|kdbx))(?:$|[/\\])/i;
 const validModel=m=>typeof m==='string' && /^[a-zA-Z0-9][a-zA-Z0-9._/+:-]{0,127}$/.test(m);
@@ -35,6 +35,23 @@ class Controller {
     return this.loaded;
   }
   async ready(){await this.load();this.post({draft:this.draft||''});}
+  archive(){if(!this.archiveInstance)this.archiveInstance=new (require('./archive.cjs').Archive)(this.c.storageUri?.fsPath);return this.archiveInstance;}
+  archiveEnabled(){return !!this.c.storageUri?.fsPath && this.v.workspace.getConfiguration('sleepycoderust').get('archiveHistory',false)===true;}
+  appendArchive(role,text){
+    if(!this.archiveEnabled())return;
+    this.archive().append({role,text,at:Date.now()}).then(r=>{
+      if(r?.saved===false&&!this._disposed){this.notice='This turn was not archived. The live conversation still works.';this.post();}
+    }).catch(()=>{if(!this._disposed){this.notice='Could not append to the optional local archive.';this.post();}});
+  }
+  async showArchive(){
+    if(!this.c.storageUri?.fsPath){this.v.window.showInformationMessage('Open a workspace to browse its local Rust-preview archive.');return;}
+    await this.archive().show(this.v);
+  }
+  async clearArchive(){
+    if(!this.c.storageUri?.fsPath)return;
+    if(await this.v.window.showWarningMessage('Permanently clear only this workspace’s Rust-preview archive? This does not touch your current chat or legacy history.',{modal:true},'Clear local archive')!=='Clear local archive')return;
+    const result=await this.archive().clear();this.notice=result?.cleared?'Local archive cleared.':'The archive could not be cleared. No deletion was confirmed.';this.post();
+  }
   post(extra={}){
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
@@ -84,7 +101,7 @@ class Controller {
     try{
       const answer=await this.v.window.showWarningMessage('Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
       if(answer!=='Clear conversation'||this._disposed)return;await this.load();
-      this.cancel('Conversation cleared.');this.selection=null;this.draft='';this.base=empty();this.persist();this.post();
+      this.cancel('Conversation cleared.');this.selection=null;this.draft='';this.base=empty();this.persist();this.post({draftCleared:true});
     }finally{this.clearing=false;}
   }
   async attach(){
@@ -118,7 +135,7 @@ class Controller {
       }
       const selected=this.selection;const worker=await this.boot();if(!current())return;
       const begin=await worker.request('begin',{text,context:selected?.text||''});if(!current())return;
-      job.turn=begin.turn;if(this.draft===text)this.draft='';this.setState(begin.state);this.selection=null;this.persist();this.post();
+      job.turn=begin.turn;if(this.draft===text)this.draft='';this.setState(begin.state);this.selection=null;this.persist();this.appendArchive('user',text);this.post();
       const b=this.deps.bridge||require('./bridge.cjs');
       const reply=await b.inference(this.deps.bin||b.executable(this.c.extensionPath),
           {base_url:API_BASE,api_key:key,model,messages:begin.messages},job.abort.signal,chunk=>{
@@ -128,7 +145,7 @@ class Controller {
           });
       if(!current())return;
       const result=await worker.request('finish',{turn:begin.turn,text:reply});if(!current())return;
-      this.setState(result.state);this.persist();
+      this.setState(result.state);this.persist();this.appendArchive('assistant',reply);
       if(selected && isCurrent(this.v,selected) && typeof result.replacement==='string'){
         this.proposal={id:crypto.randomUUID(),selection:selected,text:result.replacement};
       }
@@ -174,12 +191,13 @@ class Controller {
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
-  c.subscriptions.push(h,vscode.window.registerWebviewViewProvider('sleepycode.chat',h,{webviewOptions:{retainContextWhenHidden:false}}),
+  c.subscriptions.push(h,vscode.window.registerWebviewViewProvider('sleepycoderust.chat',h,{webviewOptions:{retainContextWhenHidden:false}}),
     vscode.workspace.registerTextDocumentContentProvider('sleepycode-edit-preview',{provideTextDocumentContent:u=>h.previewTexts.get(u.toString())||''}));
-  for(const id of ['sleepycode.openChat','sleepycode.focus'])reg(id,()=>vscode.commands.executeCommand('sleepycode.chat.focus'));
-  for(const id of ['sleepycode.settings','sleepycode.settingsWindow','sleepycode.signIn'])reg(id,()=>h.configure());
-  reg('sleepycode.clear',()=>h.clear());reg('sleepycode.chat.stop',()=>h.cancel());reg('sleepycode.attachSelection',()=>h.attach());
-  reg('sleepycode.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
+  for(const id of ['sleepycoderust.openChat','sleepycoderust.focus'])reg(id,()=>vscode.commands.executeCommand('sleepycoderust.chat.focus'));
+  for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow','sleepycoderust.signIn'])reg(id,()=>h.configure());
+  reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
+  reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());
+  reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};
