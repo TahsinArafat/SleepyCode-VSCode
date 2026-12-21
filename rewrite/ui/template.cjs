@@ -58,7 +58,7 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
     <section id="welcome" aria-labelledby="welcomeTitle">
       <p class="eyebrow"><span></span> CODE ASSISTANT</p>
       <h2 id="welcomeTitle">What are you<br>working on?</h2>
-      <p class="welcome-copy">Ask about your code, or attach a selection from the editor.</p>
+      <p class="welcome-copy">Ask about your code, or attach an editor selection or workspace files.</p>
       <div class="starters" aria-label="Suggested prompts">
         <button type="button" id="explain"><span aria-hidden="true">↳</span> Explain a function</button>
         <button type="button" id="review"><span aria-hidden="true">↳</span> Review a change</button>
@@ -74,11 +74,13 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
     <div id="error" class="feedback problem" role="alert" hidden></div>
     <div id="editBar" class="edit-bar" hidden><span>Edit available</span><button id="apply" type="button">Review edit</button></div>
     <form id="composer" autocomplete="off">
-      <div id="context" class="context" hidden><span aria-hidden="true" class="context-glyph">⌖</span><span id="contextLabel"></span></div>
+      <div id="context" class="context" hidden><span class="context-kind">Edit selection</span><span id="contextLabel"></span></div>
+      <div id="fileContext" class="context" hidden><span class="context-kind">Read-only</span><span id="fileMeta"></span><span id="fileNames" dir="auto"></span></div>
       <label class="sr-only" for="prompt">Message SleepyCode</label>
       <textarea id="prompt" rows="3" maxlength="16384" placeholder="Message SleepyCode…" aria-describedby="inputHint" spellcheck="false" disabled></textarea>
       <div class="compose-actions">
-        <button id="attach" type="button" class="attach" title="Attach selected editor text"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6.4 11.2 5.5-5.5a2.1 2.1 0 0 1 3 3l-7 7a3.5 3.5 0 0 1-5-5l7.1-7.1"/></svg><span>Selection</span></button>
+        <button id="attach" type="button" class="attach" title="Attach editor selection for edit review" aria-label="Attach editor selection for edit review"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M6 4H4v3m10-3h2v3M4 13v3h2m10-3v3h-2M7 9h6m-6 3h4"/></svg><span>Selection</span></button>
+        <button id="attachFiles" type="button" class="attach" title="Attach workspace files for read-only reference" aria-label="Attach workspace files for read-only reference" disabled><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M5 3h6l4 4v10H5zM11 3v4h4M8 10h4m-4 3h4"/></svg><span>Files…</span></button>
         <span class="spacer"></span>
         <button id="send" class="send" type="submit" title="Send message" disabled>Send <span aria-hidden="true">↑</span></button>
         <button id="cancel" class="cancel" type="button" hidden>Stop <span aria-hidden="true">■</span></button>

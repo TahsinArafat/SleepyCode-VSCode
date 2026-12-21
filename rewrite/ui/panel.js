@@ -9,6 +9,7 @@
   const fence = String.fromCharCode(96).repeat(3);
   let records = [], ready = false, busy = false, sendPending = null, acknowledgementTimer = 0;
   let proposal = '', attached = false, inputBytes = 0, composition = false;
+  let selectedRangeLabel='', fileAttachment=null;
   let threadId=0, threadName='';
   let auth={status:'signedOut'}, seenSession=false, readingLocal=false, hasLocalHistory=false;
   const chatOpen=()=>auth.status==='signedIn';
@@ -27,6 +28,7 @@
   function setShownText(el, value) { el.hidden = !value; setText(el, value); }
   function updateError() { setShownText($('error'), localError || hostError); }
   function safeText(value, units = 700) { return typeof value === 'string' ? value.slice(0,units) : ''; }
+  const validUuid=value=>typeof value==='string'&&value.length===36&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 
   // Pass through only display fields. URLs, auth tokens and provider secrets
   // have no webview representation; OAuth actions go to the host by type only.
@@ -78,6 +80,37 @@
     let end = Math.min(limit, bytes.length);
     while (end < bytes.length && end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
     return {text:decoder.decode(bytes.subarray(0, end)), bytes:end, cut:true};
+  }
+  // The webview never receives or reads file contents. Accept only bounded
+  // basenames and summary metadata from an active, confirmed host snapshot.
+  function reviewedFiles(raw) {
+    if(!validUuid(raw?.id)||!Number.isSafeInteger(raw.count)||raw.count<1||raw.count>3||
+       !Number.isSafeInteger(raw.bytes)||raw.bytes<0||raw.bytes>LIMIT.input||
+       !Array.isArray(raw.names)||raw.names.length!==raw.count)return null;
+    const names=[];
+    for(const name of raw.names) {
+      if(typeof name!=='string'||name.length>255||!name.trim()||name==='.'||name==='..'||
+         /^[a-z]:/i.test(name)||/[\/\\\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(name))return null;
+      const short=clip(name,200);names.push(short.text+(short.cut?'…':''));
+    }
+    return {id:raw.id,count:raw.count,bytes:raw.bytes,names};
+  }
+  function showAttachments(selection,files) {
+    // An editable selection and read-only references must never share a turn.
+    if(selection&&files){selection='';files=null;}
+    selectedRangeLabel=selection;fileAttachment=files;attached=!!selection||!!files;
+    setShownText($('contextLabel'),selection);$('context').hidden=!selection;
+    $('context').title=selection?'Editor selection for edit review: '+selection:'';
+    const selectionAction=selection?'Change or remove editor selection for edit review':'Attach editor selection for edit review';
+    $('attach').title=selectionAction;$('attach').setAttribute('aria-label',selectionAction);
+    const names=files?files.names.join(', '):'', n=files?.count||0;
+    const count=n===1?'1 file':n+' files';
+    const bytes=files?(files.bytes<1024 ? files.bytes+' B' : (files.bytes/1024).toLocaleString('en-US',{maximumFractionDigits:1})+' KiB'):'';
+    const detail=files?'Read-only reference: '+count+', '+files.bytes.toLocaleString('en-US')+' bytes. '+names:'';
+    $('fileContext').hidden=!files;
+    $('fileContext').title=detail;setText($('fileMeta'),files?count+' · '+bytes:'');setText($('fileNames'),names);
+    const fileAction=files?'Manage read-only file references. '+detail:'Choose up to 3 workspace files for read-only reference (16 KiB total)';
+    $('attachFiles').title=fileAction;$('attachFiles').setAttribute('aria-label',fileAction);
   }
   function windowOf(source, reserved) {
     if (!Array.isArray(source)) return {items:[],hidden:0};
@@ -194,6 +227,7 @@
     $('send').disabled = !ready || !chatOpen() || !auth.model || busy || sendPending !== null || over || !prompt.value.trim();
     $('clear').disabled = !ready || !chatOpen() || busy || (!records.length&&!attached&&!prompt.value);
     picker.disabled=!ready||!chatOpen()||busy||sendPending!==null;
+    $('attachFiles').disabled=picker.disabled||!auth.model;
     $('selectModel').disabled=picker.disabled; $('account').disabled=!ready||!chatOpen()||busy;
     if(ready) picker.title=threadName+' · '+(picker.disabled?'Wait for the request or press Stop before switching.':'Manage chats and threads');
   }
@@ -208,10 +242,13 @@
   }
   function onState(data) {
     if(!Number.isSafeInteger(data.threadId)||data.threadId<0) return;
-    const before=auth.status, focused=document.activeElement, focusWasInAuth=$('authGate').contains(focused);
+    const previousAuth=auth, before=auth.status, focused=document.activeElement, focusWasInAuth=$('authGate').contains(focused);
     const focusWasInChat=[$('headerActions'),$('sessionTools'),$('threadTools'),$('dock'),thread].some(region=>region.contains(focused));
     auth=authState(data.auth);
     const connected=chatOpen(), sessionEnded=seenSession&&auth.status==='signedOut';
+    // The first signed-in snapshot may contain a reference explicitly approved
+    // in the editor's native chooser before this webview was opened.
+    const sameFileScope=connected&&(!ready||(before===auth.status&&previousAuth.label===auth.label&&previousAuth.model===auth.model));
     if(sessionEnded){seenSession=false;readingLocal=false;}
     if(connected)seenSession=true;
     const threadChanged=ready&&data.threadId!==threadId, reset=threadChanged||sessionEnded||data.draftCleared===true;
@@ -269,10 +306,9 @@
     reconcile(window.items);
     $('welcome').hidden=!!records.length||nextBusy;
     const label=reset||!connected?'':safeText(data.draftContext,350);
-    attached=!!label; setShownText($('contextLabel'),label); $('context').hidden=!attached;
-    $('attach').title=attached?'Change or remove attached selection':'Attach selected editor text';
-    $('attach').setAttribute('aria-label',$('attach').title);
-    proposal=connected&&!reset&&data.canApply===true ? safeText(data.proposalId,160) : '';
+    const files=sameFileScope&&!reset&&auth.model&&!document.hidden ? reviewedFiles(data.fileContext) : null;
+    showAttachments(label,files);
+    proposal=connected&&!reset&&!files&&data.canApply===true ? safeText(data.proposalId,160) : '';
     busy=nextBusy; ready=true; hostError=error; localError=''; updateError();
     // A named request is provisional until the pair is saved. Restore the
     // failed/canceled prompt only in the same idle conversation and only into
@@ -309,7 +345,7 @@
   function captureDraft(data) {
     const nonce=data.nonce;
     if(!ready||!chatOpen()||document.visibilityState!=='visible'||data.threadId!==threadId||
-       typeof nonce!=='string'||nonce.length!==36||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(nonce))return;
+       !validUuid(nonce))return;
     // A native palette switch can arrive before the edit debounce. Answer only
     // this host challenge; never flush, truncate, persist or send the user's input.
     const snapshot=clip(prompt.value,LIMIT.input);
@@ -328,7 +364,11 @@
       if(sendPending===null)return;
       endPending(); localError='The extension has not confirmed your message. Your draft was kept.'; updateError(); checkInput();
     },10000);
-    tellThread('send',{text:prompt.value.trim()});
+    // The host compares the actual current approval to this exact opaque ID.
+    // A stale click must fail there rather than silently using changed files.
+    const send={text:prompt.value.trim()};
+    if(fileAttachment)send.fileId=fileAttachment.id;
+    tellThread('send',send);
   });
   prompt.addEventListener('input',edited);
   prompt.addEventListener('compositionstart',()=>{composition=true;});
@@ -354,6 +394,9 @@
   });
   picker.addEventListener('click',()=>{if(!picker.disabled){flushDraft();tell('threads');}});
   $('attach').addEventListener('click',()=>{if(ready&&chatOpen()&&!busy)tellThread('attachSelection');});
+  $('attachFiles').addEventListener('click',()=>{
+    if(ready&&chatOpen()&&auth.model&&!busy&&sendPending===null&&!$('attachFiles').disabled)tellThread('attachFiles');
+  });
   $('apply').addEventListener('click',()=>{if(proposal&&!busy){$('apply').disabled=true;tellThread('apply',{id:proposal});}});
   // Controller shows VS Code's native confirmation; it publishes draftCleared
   // only after confirmation. Do not discard a draft for a canceled dialog.
@@ -361,7 +404,11 @@
   function starter(question) {if(!chatOpen())return;if(!prompt.value){prompt.value=question;edited();}prompt.focus();prompt.setSelectionRange(prompt.value.length,prompt.value.length);}
   $('explain').addEventListener('click',()=>starter('Explain how this function works:\n'));
   $('review').addEventListener('click',()=>starter('Review this change and suggest an improvement:\n'));
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)flushDraft();});
-  window.addEventListener('pagehide',()=>{flushDraft();clearTimeout(acknowledgementTimer);if(partialFrame)cancelAnimationFrame(partialFrame);},{once:true});
+  function hideView() {
+    flushDraft();
+    if(fileAttachment){showAttachments(selectedRangeLabel,null);checkInput();}
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)hideView();});
+  window.addEventListener('pagehide',()=>{hideView();clearTimeout(acknowledgementTimer);if(partialFrame)cancelAnimationFrame(partialFrame);},{once:true});
   tell('ready');
 })();
