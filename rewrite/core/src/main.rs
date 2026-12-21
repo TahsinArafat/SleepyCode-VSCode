@@ -2,6 +2,7 @@
 use std::io::{self, BufRead, Write};
 mod infer;
 mod session;
+mod threads;
 
 const MAX_FRAME: usize = 384 * 1024;
 enum Frame {
@@ -68,9 +69,15 @@ fn main() {
             }
         }
         Some("infer") => std::process::exit(infer::run()),
+        Some("threads") => {
+            let mut args=std::env::args_os().skip(2);
+            let Some(root)=args.next() else { std::process::exit(2) };
+            if args.next().is_some() { std::process::exit(2); }
+            std::process::exit(threads::run(std::path::Path::new(&root)));
+        }
         Some("--version") => println!("sleepycore {} protocol=1", env!("CARGO_PKG_VERSION")),
         _ => {
-            eprintln!("Usage: sleepycore serve|infer|--version");
+            eprintln!("Usage: sleepycore serve|infer|threads ROOT|--version");
             std::process::exit(2);
         }
     }

@@ -4,7 +4,7 @@ Open your editor without bringing an entire chat history, index, MCP connection,
 
 ## Try the preview
 
-1. Pick the VSIX for **the computer running the extension host**. On a local Apple Silicon Mac this is `sleepycode-rust-preview-0.12.0-darwin-arm64.vsix`. A Mac VSIX is **not** a Linux or Windows build. Remote SSH/WSL sessions need their own host-native artifact; remote clients have not been qualified.
+1. Pick the VSIX for **the computer running the extension host**. On a local Apple Silicon Mac this is `sleepycode-rust-preview-0.13.0-darwin-arm64.vsix`. A Mac VSIX is **not** a Linux or Windows build. Remote SSH/WSL sessions need their own host-native artifact; remote clients have not been qualified.
 2. Use a separate empty VS Code profile for the first test. Run **Extensions: Install from VSIX…** there and choose the file. Or use the disposable-profile command below. The preview ID, `TahsinArafat.sleepycode-rust-preview`, and its commands/views are separate from the original.
 3. Open **SleepyCode Rust Preview** in the Activity Bar, or run **SleepyCode Rust: Open Chat**. Opening the empty sidebar does not start the Rust process, read a model credential, index files, call a provider, or open the old profile. It reads only its own small saved conversation when one exists.
 4. To use the online coding assistant, run **SleepyCode Rust: Configure Model and API Key**, then choose **Set model and API key**. Enter the exact model ID from your SleepyAI catalog and an API key. The key goes into VS Code SecretStorage; this preview deliberately does not reuse CLI gateway files, device login tokens or a normal profile. Trust the workspace and press **Send** to make a real, potentially billable request. No key is required to open the interface.
@@ -19,6 +19,12 @@ code --user-data-dir "$PROFILE/data" --extensions-dir "$PROFILE/ext" --new-windo
 ```
 
 Close that test window to stop using the preview. To uninstall, remove **SleepyCode (Rust Preview)** from that profile's Extensions list. No original history is changed by removal. These are instructions; building the project does not run them.
+
+## Keep separate conversations (0.13 local milestone)
+
+Click the current conversation’s name at the top of the sidebar, or run **SleepyCode Rust: Conversations (Create, Switch, Rename)**. **Workspace chat** keeps the original bounded behavior. Choosing **New named thread** explicitly saves future *completed* prompt/reply pairs in that workspace under your chosen name. A cancelled or failed reply is not marked as complete. Older named messages can be paged and viewed as read-only plain text from the same chooser; the model only gets the current bounded window. A saved named thread resumes on your next visit. Renaming changes its label, not its identity. Returning to **Workspace chat** does not mix in the thread’s messages.
+
+Named histories are separate from both 0.11.1 history and the optional 0.12 workspace archive. Old exports are never silently imported. The separate archive setting applies only to ordinary workspace chat: named turns are not saved twice. Storage is local, not encrypted by this preview. A completed model reply can repeat attached code. Stop an active request before switching; switching can discard a draft or unaccepted edit **only after confirmation**. Clearing a named conversation requires confirmation, removes its saved messages and leaves the thread name and other threads intact. Two windows cannot silently overwrite one another’s revision.
 
 ## What works differently
 

@@ -31,13 +31,81 @@ class Controller {
     this.store=new Store(context.storageUri?.fsPath);
     this.previewTexts=new Map();
   }
+  book(){
+    if(!this.threadBook){
+      const {ThreadBook}=require('./threads.cjs');
+      this.threadBook=this.deps.threadBook||new ThreadBook(this.c.storageUri?.fsPath,()=>this.deps.bin||require('./bridge.cjs').executable(this.c.extensionPath));
+    }
+    return this.threadBook;
+  }
+  setThread(result){
+    if(!require('./threads.cjs').metaOk(result?.thread)||!validated(result.state))throw new Error('Invalid named-thread data.');
+    this.named=result.thread;this.setState(result.state);this.failedRestore=false;
+  }
   async load(){
-    if(!this.loaded) {const stamp=this.rev||0;this.loaded=this.store.read().then(s=>{if((this.rev||0)===stamp && !this._disposed)this.base=s;});}
+    if(!this.loaded) {
+      const stamp=this.rev||0;this.loaded=(async()=>{
+        const id=this.c.workspaceState?.get('sleepycoderust.activeThread.v1',0)||0;
+        if(!Number.isSafeInteger(id)||id<=0){
+          const state=await this.store.read();if((this.rev||0)===stamp&&!this._disposed)this.base=state;return;
+        }
+        try{
+          const result=await this.book().call('load',{id});
+          if((this.rev||0)===stamp&&!this._disposed)this.setThread(result);
+        }catch{
+          if((this.rev||0)===stamp&&!this._disposed){
+            this.failedRestore=true;this.named={id,name:'Unavailable thread',revision:0,count:0};
+            this.error='The previously selected thread could not be opened. Choose another conversation before sending.';
+          }
+        }
+      })();
+    }
     return this.loaded;
+  }
+  async chooseThread(){
+    if(this._disposed||this.choosing)return;
+    await this.load();if(this._disposed||this.choosing)return;
+    if(this.job||this.applying||this.clearing){this.notice='Finish or stop the current operation before switching conversations.';this.post();return;}
+    if(!this.c.storageUri?.fsPath){this.notice='Open a workspace to create and save named threads.';this.post();return;}
+    this.choosing=true;
+    try{
+      const {choose,browse,viewMessage}=require('./threads.cjs');
+      await choose(this.v,this.book(),this.named,{
+        switch:id=>this.switchThread(id),
+        create:name=>this.switchThread(-1,name),
+        rename:async name=>{
+          if(!this.named||this.failedRestore)return;
+          const r=await this.book().call('rename',{id:this.named.id,revision:this.named.revision,name});
+          if(!this._disposed&&require('./threads.cjs').metaOk(r.thread)){this.named=r.thread;this.notice='Thread renamed.';this.post();}
+        },
+        history:()=>this.named&&!this.failedRestore?browse(this.v,this.book(),this.named,async text=>{
+          this.closePeek?.();this.closePeek=await viewMessage(this.v,text);
+        }):null
+      });
+    }catch(e){if(!this._disposed){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'Could not open the conversation chooser.';this.post();}}
+    finally{this.choosing=false;}
+  }
+  async switchThread(id,name){
+    if(this.job||this.applying||this.clearing||this._disposed)return false;
+    if(id===(this.named?.id||0)&&!this.failedRestore)return true;
+    if(this.draft||this.selection||this.proposal){
+      const yes=await this.v.window.showWarningMessage('Switch conversations and discard this unsent draft, attached selection or unaccepted edit?',{modal:true},'Switch conversation');
+      if(yes!=='Switch conversation'||this._disposed||this.job)return false;
+    }
+    const r=id===0?{state:await this.store.read()}:id===-1?await this.book().call('create',{name}):await this.book().call('load',{id});
+    if(this._disposed||this.job)return false;
+    if(id!==0&&(!require('./threads.cjs').metaOk(r.thread)||!validated(r.state)))throw new Error('Invalid thread.');
+    const target=id===0?0:r.thread.id;
+    await this.c.workspaceState?.update('sleepycoderust.activeThread.v1',target||undefined);
+    if(this._disposed||this.job)return false;
+    this.killCore();this.closePeek?.();this.closePeek=null;this.proposal=null;this.selection=null;this.draft='';
+    this.rev=(this.rev||0)+1;this.error='';this.notice=id===0?'Switched to workspace chat.':'Switched to local thread: '+r.thread.name;
+    if(id===0){this.named=undefined;this.failedRestore=false;this.setState(r.state);}else this.setThread(r);
+    this.nextPost=null;this.partialDue=null;this.post({draftCleared:true,draft:''});return true;
   }
   async ready(){await this.load();this.post({draft:this.draft||''});}
   archive(){if(!this.archiveInstance)this.archiveInstance=new (require('./archive.cjs').Archive)(this.c.storageUri?.fsPath);return this.archiveInstance;}
-  archiveEnabled(){return !!this.c.storageUri?.fsPath && this.v.workspace.getConfiguration('sleepycoderust').get('archiveHistory',false)===true;}
+  archiveEnabled(){return !this.named && !!this.c.storageUri?.fsPath && this.v.workspace.getConfiguration('sleepycoderust').get('archiveHistory',false)===true;}
   appendArchive(role,text){
     if(!this.archiveEnabled())return;
     this.archive().append({role,text,at:Date.now()}).then(r=>{
@@ -57,7 +125,7 @@ class Controller {
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
     this.posting=true;
-    const state={type:'state',...this.base,busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
+    const state={type:'state',...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
       streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
     const view=this.view;
     Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost());
@@ -102,22 +170,30 @@ class Controller {
     if(this.base.entries.length||this.base.omitted)await worker.request('restore',{entries:this.base.entries,omitted:this.base.omitted});
     return worker;
   }
-  persist(){this.rev=(this.rev||0)+1;this.store.save(this.base).catch(()=>{if(!this._disposed){this.notice='Chat works, but local history could not be saved.';this.post();}});}
+  persist(){if(this.named)return;this.rev=(this.rev||0)+1;this.store.save(this.base).catch(()=>{if(!this._disposed){this.notice='Chat works, but local history could not be saved.';this.post();}});}
   setState(s){const data=validated(s);if(!data)throw new Error('Invalid state from the native core.');this.base=data;}
   cancel(notice='Stopped.'){
-    if(this.job){this.job.abort.abort();this.job=null;}
-    this.killCore();this.proposal=null;this.notice=notice;this.error='';this.post();
+    if(this.job?.committing){this.notice='Saving the finished reply to this thread.';this.post();return;}
+    const job=this.job;if(job){job.abort.abort();this.job=null;}
+    if(job?.namedBefore){this.base=job.namedBefore;if(!this.draft)this.draft=job.text;}
+    this.killCore();this.proposal=null;this.notice=notice;this.error='';this.post(job?.namedBefore?{recoverDraft:this.draft||''}:{});
   }
   async clear(){
-    if(this.clearing)return;this.clearing=true;
+    if(this.clearing||this.choosing||this.job?.committing)return;this.clearing=true;
     try{
-      const answer=await this.v.window.showWarningMessage('Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
+      await this.load();const answer=await this.v.window.showWarningMessage(this.named?'Clear all saved messages from “'+this.named.name+'”? Its name and other threads are kept.':'Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
       if(answer!=='Clear conversation'||this._disposed)return;await this.load();
-      this.cancel('Conversation cleared.');this.selection=null;this.draft='';this.base=empty();this.persist();this.post({draftCleared:true});
+      this.cancel('');this.selection=null;
+      if(this.named){
+        if(this.failedRestore){this.error='This named thread is unavailable. Choose another conversation.';this.post();return;}
+        try{this.setThread(await this.book().call('clear',{id:this.named.id,revision:this.named.revision}));}
+        catch(e){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'No clear was confirmed.';this.post();return;}
+      }else {this.base=empty();this.persist();}
+      this.draft='';this.notice='Conversation cleared.';this.post({draftCleared:true});
     }finally{this.clearing=false;}
   }
   async attach(){
-    if(this.job||this.attaching)return;this.attaching=true;
+    if(this.job||this.attaching||this.choosing)return;this.attaching=true;
     try{
       const snapshot=selectionOf(this.v);
       if(this.selection){
@@ -130,8 +206,8 @@ class Controller {
       this.selection=snapshot;this.notice='This selection will be sent to SleepyAI only if you press Send.';this.error='';this.post();
     }finally{this.attaching=false;}
   }
-  async send(text){
-    if(this.job||this.configuring||this._disposed)return;
+  async send(text,expectedId=this.named?.id||0){
+    if(this.job||this.configuring||this.choosing||this.clearing||this._disposed)return;
     if(!this.v.workspace.isTrusted){this.error='Trust this workspace before sending a model request.';this.post();return;}
     if(typeof text!=='string'||!text.trim()||text.length>LIMIT||Buffer.byteLength(text)>LIMIT){this.error='Messages must be between 1 byte and 16 KiB.';this.post();return;}
     this.error='';this.notice='';this.proposal=null;
@@ -139,6 +215,16 @@ class Controller {
     const current=()=>this.job===job&&!this._disposed;
     try{
       await this.load();if(!current())return;
+      if(expectedId!==(this.named?.id||0)){this.error='Conversation changed; your request was not sent.';return;}
+      if(this.failedRestore){this.error='Choose an available conversation before sending.';return;}
+      if(this.named){
+        const prior=this.named,latest=await this.book().call('load',{id:prior.id});if(!current())return;
+        this.setThread(latest);
+        if(this.named.revision!==prior.revision){
+          this.killCore();this.error='This thread changed in another window. Review the latest messages and send again.';return;
+        }
+        job.namedBefore=this.base;job.namedMeta={id:prior.id,revision:prior.revision};job.text=text;
+      }
       const model=this.c.globalState.get(MODEL,''),key=await this.c.secrets.get(KEY);
       if(!current())return;
       if(!validModel(model)||!key){this.error='Configure an API key and model before sending.';return;}
@@ -157,17 +243,29 @@ class Controller {
           });
       if(!current())return;
       const result=await worker.request('finish',{turn:begin.turn,text:reply});if(!current())return;
-      this.setState(result.state);this.persist();this.appendArchive('assistant',reply);
+      if(job.namedMeta){
+        job.committing=true;const saved=await this.book().call('complete',{...job.namedMeta,user:text,assistant:reply});job.committing=false;
+        if(!current())return;this.setThread(saved);job.namedSaved=true;
+      }else{this.setState(result.state);this.persist();this.appendArchive('assistant',reply);}
       if(selected && isCurrent(this.v,selected) && typeof result.replacement==='string'){
         this.proposal={id:crypto.randomUUID(),selection:selected,text:result.replacement};
       }
     }catch(e){
       if(!current())return;
       this.killCore();
+      if(job.namedBefore&&!job.namedSaved){
+        const id=job.namedMeta.id;job.committing=false;
+        try{const latest=await this.book().call('load',{id});if(!current())return;this.setThread(latest);}
+        catch{if(!current())return;this.base=job.namedBefore;}
+        if(!this.draft)this.draft=text;
+        if(e instanceof require('./threads.cjs').ThreadError){
+          this.error=e.message+' Check the thread before retrying. The request was not replayed.';return;
+        }
+      }
       // Do not leak error bodies, prompts, endpoints or credentials from external sources.
       const message=String(e?.message||'');
       this.error=/^(Core rejected this request \([a-z_]+\)\.|Native core stopped\.|The request |The native model transport |The provider |The native core |Invalid provider |The provider reply |The request failed\.)/.test(message)?message.slice(0,160):'SleepyCode could not complete this request. Check the platform build, model and API key.';
-    }finally{if(current()){this.job=null;this.rest();this.post();}}
+    }finally{if(current()){this.job=null;this.rest();this.post(job.namedBefore&&!job.namedSaved?{recoverDraft:this.draft||''}:{});}}
   }
   async apply(id){
     const p=this.proposal;if(!p||p.id!==id||this.applying||this.job)return;
@@ -194,16 +292,20 @@ class Controller {
     view.webview.options={enableScripts:true,localResourceRoots:[resource]};
     const uri=f=>view.webview.asWebviewUri(v.Uri.joinPath(resource,f)).toString();
     view.webview.html=require('../ui/template.cjs').render({scriptUri:uri('panel.js'),styleUri:uri('panel.css'),nonce:crypto.randomBytes(24).toString('hex'),cspSource:view.webview.cspSource});
-    const handlers={ready:()=>this.ready(),draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text),cancel:()=>this.cancel(),clear:()=>this.clear(),configure:()=>this.configure(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
+    const handlers={ready:()=>this.ready(),threads:()=>this.chooseThread(),draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId),cancel:()=>this.cancel(),clear:()=>this.clear(),configure:()=>this.configure(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
+      if(!['ready','configure','threads'].includes(m.type)){
+        const source=m.threadId===undefined?0:m.threadId;
+        if(source!==(this.named?.id||0))return;
+      }
       Promise.resolve(handlers[m.type](m)).catch(()=>{this.error='This action did not complete.';this.post();});
     }),view.onDidDispose(()=>{if(this.view===view){
       this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
       for(const d of listeners)d.dispose();
     }}));
   }
-  dispose(){this._disposed=true;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
@@ -211,7 +313,7 @@ function activate(c) {
     vscode.workspace.registerTextDocumentContentProvider('sleepycode-edit-preview',{provideTextDocumentContent:u=>h.previewTexts.get(u.toString())||''}));
   for(const id of ['sleepycoderust.openChat','sleepycoderust.focus'])reg(id,()=>vscode.commands.executeCommand('sleepycoderust.chat.focus'));
   for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow','sleepycoderust.signIn'])reg(id,()=>h.configure());
-  reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
+  reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
   reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
   // No secret reads, file scan, session restore, network, native process or Webview on activation.

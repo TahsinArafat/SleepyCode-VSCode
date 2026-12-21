@@ -1,6 +1,6 @@
 [package]
 name = "sleepycore"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 description = "Bounded, on-demand native core for the SleepyCode VS Code extension"
 license = "MIT"

@@ -11,6 +11,7 @@
 !rewrite/host/bridge.cjs
 !rewrite/host/store.cjs
 !rewrite/host/archive.cjs
+!rewrite/host/threads.cjs
 !rewrite/legacy-import/bridge.cjs
 !rewrite/ui/panel.css
 !rewrite/ui/panel.js

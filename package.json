@@ -2,7 +2,7 @@
   "name": "sleepycode-rust-preview",
   "displayName": "SleepyCode (Rust Preview)",
   "description": "A lightweight Rust-backed coding assistant. Chat, attach selected code and review edits without loading your workspace.",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "publisher": "TahsinArafat",
   "license": "MIT",
   "engines": {
@@ -96,6 +96,10 @@
       {
         "command": "sleepycoderust.clearArchive",
         "title": "SleepyCode Rust: Clear Local Archive"
+      },
+      {
+        "command": "sleepycoderust.threads",
+        "title": "SleepyCode Rust: Conversations (Create, Switch, Rename)"
       }
     ],
     "keybindings": [
