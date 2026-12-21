@@ -1,0 +1,45 @@
+# What the bounded tests actually showed
+
+Test machine: macOS 27.2.1, arm64; Node 26.15.1, 21 December 2026. All data was generated. No normal VS Code session, user histories, models, credentials, workspace contents, installations or uploads were used. These results are a **component baseline**, not a measurement of the user's reported 10–20 GB freeze.
+
+## Where 0.11.1 spends work
+
+* Opening the sidebar calls `loadProjects` once per session. With a v2 manifest the loader eagerly fetches the **one active chat plus its undo record**; other chats are summaries. A legacy v1 project can restore every chat in that project before migration. See `src/agent.ts:1393,3630–3666,3704–3755` and `src/persist-core.ts:457–469`. This is **not** a claim that every v2 project or chat is hydrated.
+* `sendReactBootstrap` passes all active items into `itemsToTurns`; the result can include the same assistant text in both `blocks` and `finalText`. The UI windows *mounted DOM*, not the initial retained/transmitted state. `boundConversationItems` warns at 2,000 without enforcing a visible-history byte ceiling. See `src/agent.ts:1491–1517,3903–3913,4318–4325`, `src/webview-adapter.ts:1141–1216`, `webview-ui/sidebar/windowing.ts:15–34`.
+* On teardown, the old renderer posts the full turns of every resident session during `pagehide`, `beforeunload` or cleanup; the host normally discards them if it already has them. See `webview-ui/sidebar/App.tsx:2141–2157`, `src/agent.ts:4511–4529`.
+* Ordinary first view starts a broad source-file watcher and probes configured MCP servers without waiting for a send, and a first run with setup incomplete can open a second renderer for Settings. In contrast, heavyweight project indexing and the experimental CLI are opt-in; disposed webviews are not retained by default. See `src/agent.ts:1242–1248,1289–1315,1404–1416,3468–3481,3526–3529,8504–8525` and `src/extension.ts:25–27`. The old VSIX had a 1,347,135-byte host bundle, 1,242,998-byte sidebar JS, and 1,033,880-byte settings JS; on-disk size is not process RAM.
+
+## Same synthetic transcript, different retained windows
+
+Alternating user and assistant messages, exactly 4 KiB of ASCII each. Legacy uses the shipped source's bootstrap builder; new uses the real compiled Rust session protocol. Bytes below include the respective message envelopes.
+
+| Logical history | Original plain text | 0.11.1 initial renderer message | New native state reply | Entries in native reply |
+|---:|---:|---:|---:|---:|
+| 32 | 128 KiB | 199,713 B | 61,944 B | 15 |
+| 256 | 1 MiB | 1,590,349 B | 61,946 B | 15 |
+| 1,024 | 4 MiB | 6,358,501 B | 61,948 B | 15 |
+
+The old DOM initially mounts only 20 user/assistant groups at both 256 and 1,024 turns. The new window omits 1,009 of 1,024 entries in this fixture. Its 64 KiB / 32-entry caps apply simultaneously. This is the bounded, default recent window, **not full archival paging**. The optional disk archive is a separate feature and is outside this transcript fixture. Do not claim that the native protocol's byte ratio measures all of VS Code. A live process of this preview only received synthetic requests.
+
+## Fresh-entry startup (synthetic VS Code API)
+
+Five fresh Node processes for each implementation using the real entry files (legacy and rewrite initially alternated; new side rerun after the optional archive and lightweight streaming changes). Medians:
+
+| Scope | Legacy 0.11.1 | New host adapter |
+|---|---:|---:|
+| Import module | 37.273 ms | 1.866 ms |
+| Actual `activate` callback, mock API | 0.232 ms | 0.098 ms |
+| Process RSS **increase** through import+activation | 36,228 KiB | 1,488 KiB |
+| V8 heap used increase through import+activation | 17,586 KiB | 951 KiB |
+
+The host was not VS Code/Electron. Both probes had zero child launches on activation. New host: resolving the empty sidebar and sending `ready` generated one 166-byte state message on all five runs; the shell HTML in the mock was 4,123 bytes. No workspace watcher, secret access, storage write, provider fetch or native process started in that empty-profile test.
+
+## Native worker, separately
+
+A real release-mode `sleepycore serve` process measured alone: 2,080 KiB RSS at idle immediately after the first request, 2,608 KiB at 32 entries entered, 2,640 KiB at 256, 2,672 KiB at 1,024. These are samples, not all-time peak memory or whole-editor totals. Cancel while a synthetic turn was pending was acknowledged; a late finish for that turn was rejected. That verifies the state machine, **not** the live provider, native Windows/Linux builds, or an installed extension. Initial native launch measured 383 ms for the first observed launch under the sandbox and 2.238 ms on a later run; these are different environments/cache states, not a reliable cold-start distribution.
+
+For this test, the old module in the local 0.11.1 VSIX matched the tested file byte-for-byte (SHA-256 `ee8c4027cd78ea53064515d321edebfde1dfad4117cde06e27984896d5879d7c`). Re-run the scripts on the exact build before publishing measurements. Do not present the reported freeze as reproduced or fixed based on these component tests alone.
+
+### Mixed controller integration
+
+The real host/controller, bridge, arm64 Rust worker and temporary disk store were exercised together. Only the VS Code UI/API and upstream provider were fakes. Five close/reopen cycles in one active turn did not spawn five workers. Stream updates contained only the stream ID and provisional text, with no transcript entries. All 48 immediate fixture chunks in one burst reached the final streamed preview in two frames (at most 140 bytes per frame for this fixture). Each reopen restored the provisional text. Stop killed the original worker, a stale response was rejected, an obsolete edit caused zero editor writes, and a fresh controller reloaded the saved window without starting Rust. The second worker exited after 30.025 s of real idle. This test does not assert marketplace install success or real-account behavior.
