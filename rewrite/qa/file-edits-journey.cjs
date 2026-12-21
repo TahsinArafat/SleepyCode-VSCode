@@ -20,11 +20,19 @@ try {
   ({Controller} = require('../host/extension.cjs'));
 } finally {Module._load=load;}
 const bridge = require('../host/bridge.cjs');
+const {PrivateSpace} = require('../host/private-space.cjs');
+const fixtureRead = fs.readFile;
 const fetchWas = globalThis.fetch, accountWas = bridge.account, inferWas = bridge.inference;
 const networkForbidden = () => assert.fail('A real service, account or browser is outside this test.');
 globalThis.fetch = bridge.account = bridge.inference = networkForbidden;
 after(() => {globalThis.fetch=fetchWas; bridge.account=accountWas; bridge.inference=inferWas;});
 
+const VAULT_A = 'da000000-aaaa-4bbb-8ccc-000000000001';
+const VAULT_B = 'db000000-aaaa-4bbb-9ccc-000000000002';
+const RECENT = 'rust-conversation-v1.json';
+const OLD_MARKER = 'sleepycoderust.activeThread.v1';
+const OLD_THREAD = 79;
+const LEGACY = 'FICTIONAL_SHARED_EDIT_CHAT';
 const ORIGINAL_A = 'export const alphaQaPrior = "বাংলা";\n';
 const ORIGINAL_B = 'export const betaQaPrior = 20;\n';
 const NEW_A = 'export const alphaQaApproved = "পরীক্ষা";\n';
@@ -113,6 +121,7 @@ function fakeDoc(uri,data) {
 function makeView() {
   let receive,disposal,visibility;
   const frames=[];
+  const state=()=>frames.findLast(p=>p.type==='state');
   const view={
     visible:true,
     onDidDispose(fn){disposal=fn;return{dispose(){}};},
@@ -123,20 +132,31 @@ function makeView() {
       onDidReceiveMessage(fn){receive=fn;return{dispose(){}};},
       postMessage(m){
         frames.push(structuredClone(m));
-        if(m.type==='captureDraft')queueMicrotask(()=>receive?.({type:'draftSnapshot',nonce:m.nonce,threadId:m.threadId,text:''}));
+        if(m.type==='captureDraft')queueMicrotask(()=>{
+          const live=state();
+          if(view.visible&&m.historyViewId===live?.historyViewId&&m.historyEpoch===live?.historyEpoch&&m.threadId===live?.threadId)
+            receive?.({type:'draftSnapshot',nonce:m.nonce,threadId:m.threadId,historyViewId:live.historyViewId,historyEpoch:live.historyEpoch,text:''});
+        });
         return Promise.resolve(true);
       }
     }
   };
-  return {view,frames,send(m){assert(receive);receive(m);},state:()=>frames.findLast(p=>p.type==='state'),
+  return {view,frames,state,send(m,stamp=state()){
+    assert(receive);
+    receive({threadId:stamp?.threadId??0,historyViewId:stamp?.historyViewId,historyEpoch:stamp?.historyEpoch,...m});
+  },
     hide(){view.visible=false;visibility?.();},close(){disposal?.();}};
 }
 
 async function withFixture(run) {
   const temp=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'sleepy-edit-qa-'));
   const project=path.join(temp,'workspace'),storage=path.join(temp,'storage');
+  const vaults=[new PrivateSpace(storage,VAULT_A),new PrivateSpace(storage,VAULT_B)];
+  const oldPath=path.join(storage,RECENT), oldAccess=[], undoProbe=[];
+  const oldRecord=JSON.stringify({entries:[{role:'user',text:LEGACY}],omitted:0,busy:false});
   const paths={alpha:path.join(project,'alpha.ts'),beta:path.join(project,'beta.ts'),other:path.join(project,'other.ts')};
-  await fs.mkdir(project,{recursive:true});
+  await Promise.all([fs.mkdir(project,{recursive:true}),fs.mkdir(storage,{mode:0o700})]);
+  await fs.writeFile(oldPath,oldRecord,{mode:0o600});
   await Promise.all([fs.writeFile(paths.alpha,ORIGINAL_A),fs.writeFile(paths.beta,ORIGINAL_B),fs.writeFile(paths.other,'// Unrelated synthetic file.\n')]);
   const docs=new Map(Object.entries(paths).map(([k,p])=>{
     const text=k==='alpha'?ORIGINAL_A:k==='beta'?ORIGINAL_B:'// Unrelated synthetic file.\n';
@@ -146,11 +166,14 @@ async function withFixture(run) {
   const providers=new Map(),memento=new Map(),views=[],workers=[];
   const pickers=[],consents=[],previews=[],diffs=[],openedEditors=[],editorChanges=[],upstream=[],requests=[],menus=[],closed=[],attempts=[];
   const sourceEvent=events(),tabsEvent=events(),tabs=[{input:new TabInputText(file(paths.other))}],unrelated=tabs[0];
-  let c, binding={}, model=MODEL, signed=true, cred=0;
+  let c, binding={}, scope=VAULT_A, model=MODEL, signed=true, cred=0;
+  memento.set(OLD_MARKER,OLD_THREAD);
   const selected=()=>['alpha','beta'].map(k=>file(paths[k]));
   const account={
     async ready(){},snapshot:()=>signed?{status:'signedIn',method:'account',model,label:'Fixture account'}:{status:'signedOut',method:'account'},
-    binding:()=>binding, async credentials(){cred++; return {apiKey:TOKEN,model};},dispose(){}
+    historyScope:()=>signed?scope:undefined,
+    binding:()=>signed?binding:undefined,
+    async credentials(){assert(signed);cred++;return {apiKey:TOKEN,model};},dispose(){}
   };
   function buff(doc){return {document:doc,selection:{isEmpty:true},async edit(build,opts){
     attempts.push(doc);
@@ -166,17 +189,18 @@ async function withFixture(run) {
     doc.setBody(text,true);return true;
   }};}
   const f={
-    paths,temp,project,storage,files:backing,account,tabs,unrelated,closed,pickers,consents,previews,diffs,openedEditors,editorChanges,upstream,requests,menus,attempts,
+    paths,temp,project,storage,vaults,files:backing,account,tabs,unrelated,closed,pickers,consents,previews,diffs,openedEditors,editorChanges,upstream,requests,menus,attempts,
     autoSave:new Map(),afterOpenTarget:undefined,
     response:JSON_EDITS, resetStreaming:false, picked:selected(), chooserName:'alpha.ts',
     beforeDiff:undefined,beforeFinal:undefined,prepareDecision:undefined,
     get credentials(){return cred;},
     changeModel(){model='fixture/changed-model';},
-    changeAccount(){binding={};},
-    signOut(){signed=false;binding={};},
+    changeAccount(){scope=VAULT_B;binding={};c.post();},
+    signOut(){signed=false;binding={};c.post();},
     async createView(){
       const w=makeView();views.push(w);c.resolveWebviewView(w.view);w.send({type:'ready'});
-      await until(()=>!!w.state(),'fresh fake sidebar');
+      await until(()=>w.state()?.historyMode==='private'&&!!w.state().historyViewId,'fresh private fake sidebar');
+      assert(![VAULT_A,VAULT_B].includes(w.state().historyViewId),'renderer receipt is not the grant UUID');
       return w;
     },
     async idle(){
@@ -199,15 +223,20 @@ async function withFixture(run) {
     },
     async stored(){
       const parts=[];
-      for(const key of await fs.readdir(storage).catch(e=>{if(e.code==='ENOENT')return[];throw e;})){
-        if(!key.endsWith('.json'))continue;
-        parts.push(await fs.readFile(path.join(storage,key),'utf8'));
+      for(const vault of vaults) {
+        try { parts.push(await fixtureRead(path.join(vault.path,RECENT),'utf8')); }
+        catch(e) { if(e.code!=='ENOENT')throw e; }
       }
       return parts.join('\n');
     },
     async noPrivateProposal(w){
-      await c.store.running;
+      await c.store?.running;
       const state=JSON.stringify(w.frames), disk=await f.stored();
+      for(const marker of [VAULT_A,VAULT_B,LEGACY])assert(!state.includes(marker),'grant or old shared chat reached sidebar state');
+      assert(!JSON.stringify(upstream).includes(LEGACY),'old shared chat reached the model');
+      assert.deepEqual(oldAccess,[],'Controller never opened or inspected the old shared data file');
+      assert.equal(await fixtureRead(oldPath,'utf8'),oldRecord,'old shared file remains untouched');
+      assert.equal(memento.get(OLD_MARKER),OLD_THREAD,'old thread marker remains untouched');
       for(const value of [ORIGINAL_A,ORIGINAL_B,NEW_A,NEW_B,SCHEMA,JSON_EDITS,TOKEN,project]){
         assert(!contains(state,value),'raw or partial proposal, source, absolute path or token reached sidebar state');
         assert(!contains(disk,value),'raw proposal, source, absolute path or token reached chat history');
@@ -322,6 +351,14 @@ async function withFixture(run) {
   const m={get:(k,x)=>memento.has(k)?memento.get(k):x,async update(k,x){if(x===undefined)memento.delete(k);else memento.set(k,x);}};
   const context={extensionUri:file(root),extensionPath:root,storageUri:file(storage),globalState:m,workspaceState:m,
     secrets:{async get(){assert.fail('Use the supplied synthetic account only.');}}};
+  for(const op of ['lstat','stat','open','readFile','realpath']) {
+    const original=fs[op];
+    fs[op]=function(p,...args) {
+      if(p===oldPath)oldAccess.push(op);
+      return original.call(fs,p,...args);
+    };
+    undoProbe.push(()=>{fs[op]=original;});
+  }
   try {
     c=f.controller=new Controller(context,sdk,{
       bin,account,bridge:{
@@ -340,8 +377,9 @@ async function withFixture(run) {
     });
     await run(f,await f.createView());
   }finally{
+    for(const restore of undoProbe)restore();
     for(const w of views)w.close();c?.dispose();for(const b of workers)b.close();
-    await c?.store.running?.catch(()=>{});
+    await c?.store?.running?.catch(()=>{});
     await fs.rm(temp,{recursive:true,force:true});
   }
 }
@@ -453,16 +491,23 @@ test('fresh proposal consent, two target diffs, one explicit unsaved edit, separ
     for(const value of [ORIGINAL_A,ORIGINAL_B,NEW_A,NEW_B,SCHEMA])
       assert(!contains(second,value),'no stale proposal or file data on a later model request');
     await f.noPrivateProposal(w);
+    assert((await f.stored()).includes('Follow-up answer from a synthetic provider.'),'ordinary chat persisted inside the private fixture vault');
   });
 });
 
 test('cancelling proposal intent and withholding trust do not authorize anything',async()=>{
   await withFixture(async(f,w)=>{
     f.sdk.workspace.isTrusted=false;
-    w.send({type:'prepareFileEdits',threadId:0}); await f.idle();
+    const beforeTrust=w.state();
+    w.send({type:'prepareFileEdits',threadId:0},beforeTrust); await f.idle();
     assert.deepEqual(f.pickers,[]);
     f.sdk.workspace.isTrusted=true;
+    // Reopening the sidebar requests a fresh presentation after trust changes.
+    w.send({type:'ready'});
+    await until(()=>w.state().historyMode==='private'&&w.state().historyViewId!==beforeTrust.historyViewId,'fresh private scope after restoring trust');
     f.prepareDecision='Cancel';
+    w.send({type:'prepareFileEdits',threadId:0},beforeTrust); await f.idle();
+    assert.deepEqual(f.pickers,[],'the reclaimed grant never makes its old presentation valid again');
     w.send({type:'prepareFileEdits',threadId:0});
     await until(()=>f.previews.length===1,'explicit scope preview opened');
     await f.idle();assert(!w.state().fileContext?.id);
@@ -554,6 +599,8 @@ test('real named-thread storage persists only the proposal summary, not proposal
     const p=await f.propose(w);
     assert.equal(p.count,2);
     const stored=await f.controller.book().call('load',{id});
+    assert.equal(f.controller.c.workspaceState.get(f.vaults[0].markerKey),id,'the chosen thread marker belongs only to the current vault');
+    assert.equal(f.controller.space.path,f.vaults[0].path);
     const entries=stored.state.entries;
     assert.equal(entries.at(0).text,PROMPT);
     assert.match(entries.at(-1).text,/proposed changes to 2 files/i);
