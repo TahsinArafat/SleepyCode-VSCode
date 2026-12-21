@@ -12,7 +12,7 @@ const APPLY='Apply this file';
 const DISCARD='Discard';
 const EDIT_OPTIONS=Object.freeze({undoStopBefore:true,undoStopAfter:true});
 const SHOW_OPTIONS=Object.freeze({preview:false,preserveFocus:false});
-const CONTROL=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\ufeff]/u;
+const CONTROL=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f\ud800-\udfff\ufeff]/u;
 let reviewing=false;
 
 function localUri(u) {
@@ -159,7 +159,7 @@ async function reviewOne(v,proposal,{stillCurrent,signal,verifyTarget}={}) {
   try{
     let state=current();if(state)return state;
     const {target,replacement}=proposal??{};
-    if(!target||!Number.isSafeInteger(target.index)||target.index<0||
+    if(!target||!Number.isSafeInteger(target.index)||target.index<1||target.index>3||
        !localUri(target.uri)||!labelOk(target.name))return 'unavailable';
     const {uri,text,name}=target;
     const id=uri.toString(),beforeMode=textMode(text),afterMode=textMode(replacement);

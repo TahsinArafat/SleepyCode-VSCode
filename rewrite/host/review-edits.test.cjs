@@ -41,7 +41,7 @@ function fixture(before='first\nold line\n',replacement='first\nnew line\n') {
     source:document(uri({path:sourcePath}),before,{eol:before.includes('\r\n')?2:1,languageId:'example'}),
     other:document(uri({path:otherPath}),'unrelated text\n'),answers:[CONTINUE,APPLY],verifyCount:0,
     verified:true,abort:new AbortController(),edits:[],shown:[],opened:[],prompts:[],closeCalls:[],commands:[],saves:0};
-  f.target=Object.freeze({index:0,name:'src/example.txt',uri:f.source.uri,text:before});
+  f.target=Object.freeze({index:1,name:'src/example.txt',uri:f.source.uri,text:before});
   f.tabs=[{input:{uri:f.other.uri}}];
   f.otherTab=f.tabs[0];
   f.listeners=new Set();
@@ -204,7 +204,7 @@ test('normalized no-op never opens a diff or changes editor',async()=>{
 test('mixed EOLs, bare CR, empty, bidi, unpaired surrogate and byte overflow are refused',async()=>{
   for(const [old,value] of [
     ['a\r\nb\n','safe\n'],['original','a\nb\r\n'],['a\rb','safe'],['original','a\rb'],
-    ['original',''],['original',' \n\t'],['original','ab\u202ecd'],['original','ab\ud800'],['original','x'.repeat(16400)],
+    ['original',''],['original',' \n\t'],['original','ab\u202ecd'],['original','ab\u206fcd'],['original','ab\ud800'],['original','x'.repeat(16400)],
     ['existing\r\n','x\n'.repeat(7000)],
   ]){
     const f=fixture(old,value);
@@ -284,6 +284,9 @@ test('context binding, workspace trust, and locality gate act before mutation',a
   }
   const out=fixture();
   assert.equal(await out.run({target:{...out.target,uri:uri({scheme:'untitled',path:sourcePath})}}),'unavailable');
+  for(const index of [0,4,1.1]){
+    assert.equal(await out.run({target:{...out.target,index}}),'unavailable');
+  }
   assert.equal(out.opened.length,0);noWrite(out);
 });
 test('never toggle Auto Save; refuse both early and late settings changes',async()=>{
