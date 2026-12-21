@@ -96,3 +96,30 @@ search/export did not cause a model request, automatic context injection, or
 any modification of original threads. No 0.16 VSIX has been built or published.
 See the [integration evidence](HISTORY-JOURNEY.md) and [real-editor
 gates](../docs/REAL-EDITOR-GATES.md).
+
+## 0.17 saved sign-in isolation (Apple Silicon, local source only)
+
+The full offline suite passed **69 Rust tests** with strict Clippy, **217 Node
+host/integration tests** (including all 46 account, attachment, edit, history
+and privacy journeys), and **571 Chromium** interaction checks at three sidebar
+sizes/appearances. The Mac ARM64 release worker used by the integration tests
+was SHA-256 `2adbd51c934822ddd30cbc3a8db2813c9b706a2c71358317e6dba9eda07641cb`.
+These runs used temporary synthetic conversations, fabricated accounts and a
+mock VS Code API. The Rust worker and local filesystem were real. No production
+credential, real provider, real chat history or ordinary VS Code profile was used.
+
+A cold, signed-out mock opened with one **378-byte** state and a **7,828-byte**
+sidebar shell. It checked the Boolean account hint, with **zero** credential reads,
+writes, watchers, network calls or child starts. The mixed real-worker and mock
+editor smoke grouped a 48-chunk response into 2 provisional frames, at most 212
+JSON bytes in that fixture, restored through five sidebar recreations without
+starting a new child, rejected stale writes and retired the idle child after
+30.007 s. The original 0.11.1 synthetic 1,024-turn bootstrap was 6,358,501 bytes;
+that fixture had a long history and is not a same-input comparison to the empty
+378-byte frame. Neither number measures total VS Code RAM.
+
+The [scope guide](../docs/HISTORY-SCOPE.md) explains why fresh authorization
+starts empty even for the same person, and why a legacy token-only sign-in
+offers temporary chat. No 0.17 VSIX was installed, built or published. A real
+editor/device sign-in, keychain timing, actual Undo, the reported memory spike
+and target-by-target operating-system tests remain [release gates](../docs/REAL-EDITOR-GATES.md).
