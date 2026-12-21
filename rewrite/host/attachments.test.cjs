@@ -7,11 +7,13 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
 const {execFileSync}=require('node:child_process');
-const {pickFiles,reviewFiles,recheckFiles,AttachmentError}=require('./attachments.cjs');
+const {pickFiles,reviewFiles,recheckFiles,editTargets,verifyEditTarget,AttachmentError}=require('./attachments.cjs');
 const SCHEME='sleepycoderust-attachment-review';
 const model='fixture/model';
 const label='fixture@example.invalid';
 const approve='Attach these files';
+const propose='Request edit proposals';
+const editing={intent:'propose-edits'};
 
 function uri(p,options={}) {
   const {scheme='file',query='',authority='',fragment=''}=options;
@@ -30,7 +32,7 @@ async function workspace(t) {
   const f={root,unrelated,previewDoc:null,selected:[],picks:[],prompts:[],providers:[],opened:[],shown:[],closed:[],providerDisposals:0,eventsDisposed:0,fire:[],hooks:{},closeEvents:new Set()};
   f.tabs=[unrelated];f.contextRoot=root;
   const v={
-    Uri:{from:o=>uri(o.path,o)},
+    Uri:{from:o=>uri(o.path,o),file:p=>uri(p)},
     EventEmitter:class {
       constructor(){this.callbacks=new Set();this.event=fn=>{this.callbacks.add(fn);return {dispose:()=>this.callbacks.delete(fn)};};}
       fire(u){for(const callback of this.callbacks)callback(u);f.fire.push(u);}
@@ -368,4 +370,151 @@ test('mixed roots with identical relative paths are refused before opening any f
   const s=await f.pick([a]);
   assert.deepEqual(s.files,[{name:'src/index.ts',bytes:10}]);
   assert.ok(!s.text.includes(ar)&&!s.text.includes('workspace-a'));
+});
+
+test('edit proposal review uses a distinct affirmative action and exposes exact fresh, one-based targets',async t=>{
+  const f=await workspace(t);
+  const a='আমি 🌙\r\n--- End file 1 ---\r\n';
+  const b='second: no final newline';
+  const x=await f.make('src/প্রথম.ts',a),y=await f.make('src/second.ts',b),z=await f.make('empty.txt','');
+  let snap=await f.pick([x,y,z]);
+  assert.equal(editTargets(snap),null,'picker alone does not authorize edit proposals');
+  assert.equal(await f.review(snap,editing),false,'ordinary attachment approval must not authorize edits');
+  assert.equal(editTargets(snap),null);
+  assert.equal(await recheckFiles(f.v,snap),false);
+  assert.deepEqual(f.prompts.at(-1).slice(2),[propose,'Cancel']);
+  await rejectSafe(f.review(snap,{intent:'apply-now'}),'intent');
+  snap=await f.pick([x,y,z]);
+  f.hooks.prompt=()=>propose;
+  assert.equal(await f.review(snap,editing),true);
+  const got=f.shown.at(-1);
+  assert.ok(got.doc.uri.path.includes('Edit Proposal Review')&&got.doc.uri.scheme===SCHEME);
+  assert.equal(got.doc.languageId,'plaintext');
+  assert.ok(got.body.includes('Mode: Edit proposals only'));
+  assert.ok(got.body.includes('https://www.sleepyai.org/api/v1/chat/completions'));
+  assert.ok(got.body.includes('Account: '+label)&&got.body.includes('Model: '+model));
+  assert.match(got.body,/review and approve each file’s separate diff/);
+  assert.ok(got.body.endsWith(snap.text));
+  assert.deepEqual(f.prompts.at(-1).slice(2),[propose,'Cancel']);
+  assert.ok(f.tabs.includes(f.unrelated));
+  assert.equal(f.previewDoc.body,'');
+  const targets=editTargets(snap);
+  assert.ok(Object.isFrozen(targets));
+  assert.deepEqual(targets.map(v=>[v.index,v.name,v.text]),[[1,'src/প্রথম.ts',a],[2,'src/second.ts',b],[3,'empty.txt','']]);
+  for(const [i,ref] of targets.entries()){
+    assert.ok(Object.isFrozen(ref));
+    assert.deepEqual(Object.keys(ref),['index','name','text','uri']);
+    assert.equal(ref.uri.toString(),[x,y,z][i].toString());
+    assert.equal(await verifyEditTarget(f.v,ref),true);
+  }
+  assert.equal(await recheckFiles(f.v,snap),true);
+});
+test('read-only approval is sticky and cannot be upgraded even after batch verification fails', async t=>{
+  const f=await workspace(t);
+  const u=await f.make('only.txt','abc');
+  const a=await f.pick([u]);
+  assert.equal(await f.review(a),true);
+  assert.equal(await f.review(a,{intent:'read-only'}),true,'ordinary review can be repeated without gaining write authority');
+  assert.match(f.shown.at(-1).body,/Mode: Read-only file reference/);
+  assert.equal(editTargets(a),null);
+  const n=f.shown.length;
+  f.hooks.prompt=()=>propose;
+  await rejectSafe(f.review(a,editing),'fresh_pick');
+  assert.equal(f.shown.length,n);
+  await fs.writeFile(u.fsPath,'def');
+  assert.equal(await recheckFiles(f.v,a),false);
+  await rejectSafe(f.review(a,editing),'fresh_pick');
+  assert.equal(f.shown.length,n);
+  const fresh=await f.pick([u]);
+  assert.equal(await f.review(fresh,editing),true);
+  assert.equal(editTargets(fresh)[0].text,'def');
+  assert.equal(editTargets(a),null);
+  await rejectSafe(f.review(fresh,editing),'fresh_pick');
+  await rejectSafe(f.review(fresh),'fresh_pick');
+});
+test('independent target verification ignores dirty or applied siblings, never its own dirty buffer', async t=>{
+  const f=await workspace(t), a=await f.make('a.ts','original one'), b=await f.make('b.ts','original two');
+  f.hooks.prompt=()=>propose;
+  const s=await f.pick([a,b]);assert.equal(await f.review(s,editing),true);
+  assert.equal(await recheckFiles(f.v,s),true);
+  const [ta,tb]=editTargets(s);
+  const opened=[];
+  const original=fs.open;
+  fs.open=async(...args)=>{opened.push(args[0]);return original.apply(fs,args);};
+  try{
+    // Simulate the editor being dirty after applying a sibling (not a real edit).
+    f.v.workspace.textDocuments=[{uri:a,isDirty:true}];
+    assert.equal(await verifyEditTarget(f.v,ta),false);
+    assert.equal(await verifyEditTarget(f.v,tb),true);
+    assert.deepEqual(opened,[b.fsPath],'target verification never opens a sibling');
+    assert.equal(await recheckFiles(f.v,s),false,'the next send must not reuse stale attachment data');
+    assert.equal(editTargets(s),null);
+    assert.equal(await verifyEditTarget(f.v,tb),true,'an issued target remains checkable independently');
+    f.v.workspace.textDocuments=[];
+    await fs.writeFile(a.fsPath,'fixture edits');
+    assert.equal(await verifyEditTarget(f.v,ta),false);
+    assert.equal(await verifyEditTarget(f.v,tb),true);
+  }finally{fs.open=original;}
+  assert.equal(await fs.readFile(b.fsPath,'utf8'),'original two');
+});
+test('cloned, foreign, stale and URI-redirection attempts cannot create or redirect an edit target',async t=>{
+  const f=await workspace(t);
+  const u=await f.make('target.txt','fixture-private-bytes');
+  const forbidden=await f.make('alternate.txt','fixture-private-bytes');
+  const s=await f.pick([u]);f.hooks.prompt=()=>propose;
+  await rejectSafe(f.review(Object.freeze({...s}),editing),'changed');
+  await rejectSafe(reviewFiles({...f.v},s,{model,label,...editing}),'changed');
+  assert.equal(editTargets({...s}),null);
+  assert.equal(await f.review(s,editing),true);
+  const target=editTargets(s)[0];
+  assert.equal(await verifyEditTarget(f.v,{...target,uri:forbidden}),false);
+  assert.equal(await verifyEditTarget(f.v,new Proxy(target,{})),false);
+  assert.equal(await verifyEditTarget({...f.v},target),false);
+  const copy=target.uri;copy.fsPath=forbidden.fsPath;
+  assert.equal(target.uri.fsPath,u.fsPath);
+  assert.equal(await verifyEditTarget(f.v,target),true);
+  await fs.rename(forbidden.fsPath,u.fsPath);
+  assert.equal(await verifyEditTarget(f.v,target),false,'same-text replacement has different file identity');
+});
+test('cancelled edit review never issues capability to an affirmative answer arriving later',async t=>{
+  const f=await workspace(t),u=await f.make('demo.ts','safe synthetic file');
+  const s=await f.pick([u]);const wait=deferred(),abort=new AbortController();
+  f.hooks.prompt=()=>wait.promise;
+  const pending=f.review(s,{...editing,signal:abort.signal});
+  await until(()=>f.prompts.length===1);
+  abort.abort();assert.equal(await pending,false);
+  wait.resolve(propose);await new Promise(r=>setImmediate(r));
+  assert.equal(editTargets(s),null);assert.equal(await recheckFiles(f.v,s),false);
+  assert.equal(f.providers[0].provideTextDocumentContent(f.opened[0]),'');
+});
+test('verified edit target cannot be replaced by a hardlink or a different workspace membership', async t=>{
+  const f=await workspace(t),u=await f.make('edit.ts','a fixture');
+  const s=await f.pick([u]);f.hooks.prompt=()=>propose;assert.equal(await f.review(s,editing),true);
+  const target=editTargets(s)[0];
+  f.contextRoot=null;assert.equal(await verifyEditTarget(f.v,target),false);
+  f.contextRoot=f.root;assert.equal(await verifyEditTarget(f.v,target),true);
+  f.v.workspace.isTrusted=false;assert.equal(await verifyEditTarget(f.v,target),false);
+  f.v.workspace.isTrusted=true;
+  const link=uri(path.join(f.root,'linked.ts'));await fs.link(u.fsPath,link.fsPath);
+  assert.equal(await verifyEditTarget(f.v,target),false);
+});
+test('aborting target verification during open returns false without reading or writing bytes',async t=>{
+  const f=await workspace(t),u=await f.make('target.txt','fixture-private-bytes');
+  const s=await f.pick([u]);f.hooks.prompt=()=>propose;assert.equal(await f.review(s,editing),true);
+  const ref=editTargets(s)[0],stop=new AbortController();
+  const original=fs.open;let reads=0;
+  fs.open=async(...args)=>{
+    const fd=await original.apply(fs,args);
+    if(args[0]===u.fsPath){
+      const read=fd.read.bind(fd);fd.read=(...request)=>{reads++;return read(...request);};
+      stop.abort();
+    }
+    return fd;
+  };
+  try{
+    assert.equal(await verifyEditTarget(f.v,ref,{signal:stop.signal}),false);
+    assert.equal(reads,0);
+  }finally{fs.open=original;}
+  assert.equal(await verifyEditTarget(f.v,ref),true);
+  assert.equal(await fs.readFile(u.fsPath,'utf8'),'fixture-private-bytes');
 });

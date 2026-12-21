@@ -17,7 +17,11 @@ const MAX_OPEN_DOCS = 1024;
 const REVIEW_SCHEME = 'sleepycoderust-attachment-review';
 const DESTINATION = 'SleepyAI · https://www.sleepyai.org/api/v1/chat/completions';
 const APPROVE = 'Attach these files';
+const APPROVE_EDIT = 'Request edit proposals';
+const READ = 'read-only';
+const EDIT = 'propose-edits';
 const records = new WeakMap();
+const targets = new WeakMap();
 let activeReview = false;
 const errors = Object.freeze({
   trust: 'Use a trusted local workspace before attaching files.',
@@ -33,6 +37,8 @@ const errors = Object.freeze({
   model: 'Choose a SleepyAI model before reviewing workspace files.',
   review: 'Could not open or close the private file review. No files were attached.',
   busy: 'Finish or cancel the current file review before opening another.',
+  intent: 'Choose a supported file review action.',
+  fresh_pick: 'Choose the files again for a fresh review. Read-only approval does not authorize edit proposals.',
 });
 class AttachmentError extends Error {
   constructor(code) {
@@ -198,11 +204,17 @@ async function readSet(v,uris,earlier,signal) {
     plans.push({route:r,mark,bytes,...f});
   }
   const blocks=[];
+  let offset=0;
   for(const p of plans){
     trusted(v);
     if(signal?.aborted)fail('changed');
     noDirty(v,routes);
-    blocks.push(p.head+await read(v,p.route,p.mark,signal)+p.tail);
+    const contents=await read(v,p.route,p.mark,signal);
+    p.start=offset+p.head.length;
+    p.end=p.start+contents.length;
+    const block=p.head+contents+p.tail;
+    offset+=block.length;
+    blocks.push(block);
   }
   for(const p of plans){
     if(signal?.aborted||!sameRoute(route(v,p.route.uri),p.route)||!sameInspection(await inspect(p.route),p.mark))fail('changed');
@@ -225,7 +237,7 @@ async function pickFiles(v,{signal}={}) {
     const {text,plans}=await readSet(v,chosen,undefined,signal);
     const files=Object.freeze(plans.map(p=>Object.freeze({name:p.route.name,bytes:p.bytes})));
     const result=Object.freeze({text,files});
-    records.set(result,{plans,approved:false});
+    records.set(result,{owner:v,plans,approved:false});
     return result;
   }catch(e){if(signal?.aborted)return null;throw safe(e,'read');}
 }
@@ -245,21 +257,57 @@ function ownTabs(v,id) {
   }
   return result;
 }
+function originalUri(make,r) {
+  try{
+    const u=make(r.file);
+    if(key(fullPath(u,true))!==key(r.file))fail('changed');
+    return u;
+  }catch{fail('changed');}
+}
+function makeTargets(v,f,snapshot,makeUri) {
+  return Object.freeze(f.plans.map((p,i)=>{
+    const contents=snapshot.text.slice(p.start,p.end), source=()=>originalUri(makeUri,p.route);
+    if(Buffer.byteLength(contents)!==p.bytes)fail('changed');
+    // The host needs a native Uri to inspect/apply the approved diff. Return a
+    // fresh, equivalent Uri so mutating a Uri object cannot redirect this ref.
+    source();
+    const target=Object.freeze({index:i+1,name:p.route.name,text:contents,get uri(){return source();}});
+    targets.set(target,{owner:v,plan:p,source});
+    return target;
+  }));
+}
 async function reviewFiles(v,snapshot,options={}) {
-  let f, reg, closeListener, text='', emitter, uri,id, stop, aborted, cleanup=false, answer=false;
+  let f, reg, closeListener, text='', emitter, uri,id, stop, aborted, cleanup=false, answer=false, makeUri;
+  let intent, ask, signal;
   try{
     trusted(v);
+    signal=options?.signal;
+    intent=options?.intent===undefined?READ:options.intent;
+    ask=intent===EDIT?APPROVE_EDIT:APPROVE;
     f=records.get(snapshot);
-    if(!f)fail('changed');
+    if(!f||f.owner!==v)fail('changed');
+    if(intent!==READ&&intent!==EDIT)fail('intent');
+    // An authorization never changes meaning. An edit proposal review always
+    // begins from a fresh pick, not a prior READ approval, even if that READ
+    // approval has since been invalidated by a failed recheck.
+    if(f.intent&&(intent===EDIT||f.intent===EDIT))fail('fresh_pick');
     if(activeReview)fail('busy');
-    if(options.signal?.aborted)return false;
-    const label=displayIdentity(options.model,options.label);
+    if(signal?.aborted)return false;
+    if(intent===EDIT){
+      if(typeof v.Uri?.file!=='function')fail('review');
+      makeUri=v.Uri.file.bind(v.Uri);
+    }
+    const label=displayIdentity(options?.model,options?.label);
     // Only open a preview if the host can close the exact review URI.
     if(typeof v.window.tabGroups?.close!=='function'||!Array.isArray(v.window.tabGroups.all))fail('review');
     activeReview=true;cleanup=true;f.approved=false;
-    uri=v.Uri.from({scheme:REVIEW_SCHEME,path:'/SleepyCode File Review.txt',query:randomUUID()});
+    uri=v.Uri.from({scheme:REVIEW_SCHEME,
+      path:intent===EDIT?'/SleepyCode Edit Proposal Review.txt':'/SleepyCode File Review.txt',query:randomUUID()});
     id=uri.toString();
-    text=label+'\n\nThis is the exact file context. It is not sent until you press Send.\n'
+    const mode=intent===EDIT
+      ? 'Mode: Edit proposals only. Nothing changes until you review and approve each file’s separate diff.'
+      : 'Mode: Read-only file reference. Approval here cannot be used to request edits.';
+    text=mode+'\n'+label+'\n\nThis is the exact file context. It is not sent until you press Send.\n'
       +'Check the contents before approving. The file checks cannot find every kind of secret.\n\n'+snapshot.text;
     emitter=new v.EventEmitter();
     reg=v.workspace.registerTextDocumentContentProvider(REVIEW_SCHEME,{
@@ -272,21 +320,23 @@ async function reviewFiles(v,snapshot,options={}) {
       doc=await v.languages.setTextDocumentLanguage(doc,'plaintext');
       if(!sameUri(doc?.uri,id)||doc.languageId!=='plaintext')fail('review');
     }
-    if(options.signal?.aborted)return false;
+    if(signal?.aborted)return false;
     await v.window.showTextDocument(doc,{preview:true,preserveFocus:false});
-    if(options.signal?.aborted||doc.isClosed)return false;
+    if(signal?.aborted||doc.isClosed)return false;
     trusted(v);
     const interrupted=new Promise(resolve=>{stop=()=>resolve(undefined);});
     aborted=()=>stop();
-    options.signal?.addEventListener('abort',aborted,{once:true});
+    signal?.addEventListener('abort',aborted,{once:true});
     closeListener=v.workspace.onDidCloseTextDocument?.(d=>{if(sameUri(d.uri,id))stop();});
-    if(options.signal?.aborted||doc.isClosed)return false;
+    if(signal?.aborted||doc.isClosed)return false;
     // Non-modal so the exact preview can be scrolled before the confirmation.
     const choice=await Promise.race([interrupted,v.window.showWarningMessage(
-      'Review the exact file context in SleepyCode File Review. Attach these files to your next message?',
-      {modal:false},APPROVE,'Cancel',
+      intent===EDIT
+        ? 'Review the exact file context in SleepyCode Edit Proposal Review. Request proposals only? Each file still needs its own diff approval.'
+        : 'Review the exact file context in SleepyCode File Review. Attach these files to your next message?',
+      {modal:false},ask,'Cancel',
     )]);
-    answer=choice===APPROVE&&!options.signal?.aborted&&!doc.isClosed;
+    answer=choice===ask&&!signal?.aborted&&!doc.isClosed;
     if(answer)trusted(v);
   }catch(e){throw safe(e,'review');}
   finally{
@@ -295,7 +345,7 @@ async function reviewFiles(v,snapshot,options={}) {
       text='';
       let problem=false;
       try{closeListener?.dispose();}catch{problem=true;}
-      try{if(aborted)options.signal?.removeEventListener('abort',aborted);}catch{problem=true;}
+      try{if(aborted)signal?.removeEventListener('abort',aborted);}catch{problem=true;}
       try{
         if(uri){
           emitter?.fire(uri);
@@ -309,16 +359,37 @@ async function reviewFiles(v,snapshot,options={}) {
       if(problem)fail('review');
     }
   }
-  if(answer&&!options.signal?.aborted){trusted(v);f.approved=true;return true;}
+  if(answer&&!signal?.aborted){
+    trusted(v);
+    if(intent===EDIT)f.targets=makeTargets(v,f,snapshot,makeUri);
+    f.intent=intent;
+    f.approved=true;
+    return true;
+  }
   return false;
 }
 async function recheckFiles(v,snapshot,{signal}={}) {
   const f=records.get(snapshot);
-  if(!f?.approved||signal?.aborted)return false;
+  if(!f?.approved||f.owner!==v||signal?.aborted)return false;
   try{
     const r=await readSet(v,f.plans.map(p=>p.route.uri),f.plans,signal);
     if(r.text===snapshot.text&&f.approved&&!signal?.aborted)return true;
   }catch{}
   f.approved=false;return false;
 }
-module.exports={pickFiles,reviewFiles,recheckFiles,AttachmentError};
+function editTargets(snapshot) {
+  const f=records.get(snapshot);
+  return f?.approved&&f.intent===EDIT?f.targets:null;
+}
+async function verifyEditTarget(v,target,{signal}={}) {
+  const allowed=targets.get(target);
+  if(!allowed||allowed.owner!==v||signal?.aborted)return false;
+  try{
+    // Reverify this target alone. One separately reviewed edit might already
+    // have made a sibling dirty; that cannot authorize or invalidate this one.
+    const live=await readSet(v,[allowed.source()],[allowed.plan],signal);
+    const p=live.plans[0], current=live.text.slice(p.start,p.end);
+    return current===target.text&&!signal?.aborted;
+  }catch{return false;}
+}
+module.exports={pickFiles,reviewFiles,recheckFiles,editTargets,verifyEditTarget,AttachmentError};
