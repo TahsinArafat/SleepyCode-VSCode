@@ -19,9 +19,12 @@ UI = Path(__file__).resolve().parents[1]
 MOCK = """(() => {
   const sent = [];
   window.acquireVsCodeApi = () => Object.freeze({postMessage: v => sent.push(v)});
-  window.__fixture = {sent, state: args => window.dispatchEvent(new MessageEvent("message", {
-    data:Object.assign({type:'state',busy:false,entries:[]},args)
-  }))};
+  const dispatch = data => window.dispatchEvent(new MessageEvent("message", {data}));
+  window.__fixture = {
+    sent,
+    state: args => dispatch(Object.assign({type:'state',busy:false,entries:[]},args)),
+    partial: args => dispatch(Object.assign({type:'partial'},args))
+  };
 })();"""
 NONCE = 'fixtureOnlyNonce0123456789'
 COLORS = {
@@ -80,6 +83,8 @@ def run_browser(root, args):
                         time.sleep(.025)
                     raise AssertionError('timed out waiting for fixture condition: '+predicate)
                 def state(**kwargs): page.evaluate('x=>window.__fixture.state(x)',kwargs)
+                def partial(**kwargs): page.evaluate('x=>window.__fixture.partial(x)',kwargs)
+                def paint(): page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
                 def geometry():
                     return page.evaluate("""() => {
                       const d=document.documentElement, f=document.getElementById('composer').getBoundingClientRect(), s=document.getElementById('send').getBoundingClientRect();
@@ -117,22 +122,32 @@ def run_browser(root, args):
                 state(busy=True); expect(page.locator('#prompt').input_value()=='Explain the loop','busy alone is not acceptance')
                 state(error='Synthetic rejected request'); expect(page.locator('#prompt').input_value()=='Explain the loop' and page.locator('#error').is_visible(),'preflight rejection preserves draft')
                 page.locator('#send').click(); rows=[{'role':'user','text':'Explain the loop'}]
-                state(busy=True,entries=rows); expect(page.locator('#prompt').input_value()=='' and page.locator('#cancel').is_visible() and not page.locator('#send').is_visible(),'ack and stop state')
-                state(busy=True,entries=rows,partial='Grading'); page.locator('#partial').wait_for(state='visible')
+                state(busy=True,entries=rows,streamId='test-turn-a'); expect(page.locator('#prompt').input_value()=='' and page.locator('#cancel').is_visible() and not page.locator('#send').is_visible(),'ack and stop state')
+                partial(partial='No stream ID'); partial(streamId='',partial='Empty ID')
+                partial(streamId='not-current',partial='Wrong stream ID'); partial(streamId='test-turn-a',partial={'not':'a string'}); paint()
+                expect(page.locator('#partial').is_hidden() and page.locator('#waiting').is_visible(),'no partial without exact busy stream ID and text')
+                partial(streamId='test-turn-a',partial='Grading'); page.locator('#partial').wait_for(state='visible')
+                expect(page.locator('#waiting').is_hidden(),'first lightweight partial replaces waiting indicator')
                 expect(page.locator('#partialText').inner_text()=='Grading' and page.locator('#messages li').count()==1,'partial row lives outside history')
                 page.evaluate('window.__fixture.streamingNode=document.querySelector("#partialText").firstChild')
-                state(busy=True,entries=rows,partial='Grading looks fine.');until('document.querySelector("#partialText").textContent==="Grading looks fine."')
+                partial(streamId='test-turn-a',partial='Grading looks fine.');until('document.querySelector("#partialText").textContent==="Grading looks fine."')
                 expect(page.evaluate('window.__fixture.streamingNode===document.querySelector("#partialText").firstChild') and page.locator('#partialText').get_attribute('aria-live')=='off','bounded streaming updates the same non-announcing node')
                 page.evaluate("""() => {
                   const f=window.__fixture; f.row=document.querySelector('#messages li'); f.writes=0;
                   f.observer=new MutationObserver(records=>{f.writes+=records.length});
                   f.observer.observe(document.querySelector('#partialText'),{subtree:true,childList:true,characterData:true});
-                  for(let i=0;i<240;i++) f.state({busy:true,entries:[{role:'user',text:'Explain the loop'}],partial:'Grading burst '+i});
+                  for(let i=0;i<240;i++) f.partial({streamId:'test-turn-a',partial:'Grading burst '+i});
                 }""")
                 until('document.getElementById("partialText").textContent==="Grading burst 239"')
-                expect(page.evaluate('window.__fixture.writes<=2 && window.__fixture.row===document.querySelector("#messages li")'),'240 updates coalesce without rebuilding history')
+                expect(page.evaluate('window.__fixture.writes<=2 && window.__fixture.row===document.querySelector("#messages li")'),'240 lightweight updates coalesce without rebuilding history')
                 page.locator('#cancel').click(); expect(sent()[-1]=={'type':'cancel'} and page.locator('#cancel').is_disabled(),'stop dispatch')
-                state(entries=rows,notice='Request stopped.'); expect(page.locator('#notice').inner_text()=='Request stopped.' and page.locator('#partial').is_hidden() and not page.locator('#partialText').text_content(),'canceled partial discarded')
+                page.evaluate("""() => {
+                  const f=window.__fixture;
+                  f.partial({streamId:'test-turn-a',partial:'Queued before cancel'});
+                  f.state({entries:[{role:'user',text:'Explain the loop'}],notice:'Request stopped.'});
+                  f.partial({streamId:'test-turn-a',partial:'Late after cancel'});
+                }""")
+                paint(); expect(page.locator('#notice').inner_text()=='Request stopped.' and page.locator('#partial').is_hidden() and not page.locator('#partialText').text_content(),'queued and late partials discarded on cancel')
                 rows.append({'role':'assistant','text':'Keep the bound outside the loop:\n```rust\nfor count in 0..8 { visit(count); }\n```\nThe iterator stops at seven.'})
                 state(entries=rows,canApply=True,proposalId='example-1')
                 expect(page.locator('#messages li').count()==2 and page.locator('#messages pre code').inner_text()=='for count in 0..8 { visit(count); }','safe fenced code')
@@ -154,10 +169,17 @@ def run_browser(root, args):
                 expect(0<total<=65536 and page.locator('#messages li').count()<=32,'64 KiB render budget')
                 expect(not page.locator('.message-body').first.inner_text().endswith('\ufffd'),'UTF-8 boundary')
                 fits('long text')
-                state(busy=True,entries=many,partial='🙂'*24000); page.locator('#partial').wait_for(state='visible')
+                state(busy=True,entries=many,streamId='test-turn-b')
+                partial(streamId='test-turn-a',partial='Stale previous turn'); paint()
+                expect(page.locator('#partial').is_hidden() and page.locator('#waiting').is_visible(),'old stream ignored while a new turn is busy')
+                partial(streamId='test-turn-b',partial='🙂'*24000); page.locator('#partial').wait_for(state='visible')
                 rendering=page.locator('.message-body').evaluate_all('els=>els.reduce((n,el)=>n+new TextEncoder().encode(el.textContent).length,0)')
-                expect(rendering<=65536 and len(page.locator('#partialText').inner_text().encode())<=24576,'active partial included in total 64 KiB')
-                state(entries=[{'role':'assistant','text':'Final'}]); expect(page.locator('#partial').is_hidden() and page.locator('#messages li').count()==1,'atomic final replaces provisional text')
+                expect(rendering<=65536 and len(page.locator('#partialText').inner_text().encode())==24576,'lightweight active partial included in total 64 KiB')
+                page.reload(wait_until='load'); state(busy=True,streamId='test-turn-b',entries=many,partial='Recovered from snapshot'); page.locator('#partial').wait_for(state='visible')
+                expect(page.locator('#partialText').inner_text()=='Recovered from snapshot','recreated view restores partial from full state')
+                partial(streamId='test-turn-b',partial='Recovered from snapshot and continued'); until('document.getElementById("partialText").textContent.endsWith("and continued")')
+                state(entries=[{'role':'assistant','text':'Final'}]); partial(streamId='test-turn-b',partial='Late after finish'); paint()
+                expect(page.locator('#partial').is_hidden() and page.locator('#messages li').count()==1,'atomic final replaces provisional text; late update ignored')
                 page.locator('#prompt').fill('Keep my draft')
                 page.locator('#clear').click(); expect(sent()[-1]=={'type':'clear'} and page.locator('#prompt').input_value()=='Keep my draft','native Clear asks host, no optimistic draft loss')
                 state(draftCleared=True); expect(page.locator('#welcome').is_visible() and page.locator('#messages li').count()==0 and page.locator('#prompt').input_value()=='','confirmed reset clears draft')

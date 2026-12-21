@@ -10,8 +10,8 @@
   let records = [], ready = false, busy = false, sendPending = null, acknowledgementTimer = 0;
   let proposal = '', attached = false, inputBytes = 0, composition = false;
   let hostError = '', localError = '', forceBottom = false, lastAssistant = '';
-  let logicalCount=0, wireLength=0, wireOmitted=0, sentAtCount=0, draftTimer=0, syncedDraft='', locallyEdited=false;
-  let partialFrame=0, nextPartial='', paintedPartial='';
+  let logicalCount=0, sentAtCount=0, draftTimer=0, syncedDraft='', locallyEdited=false;
+  let streamId='', partialFrame=0, nextPartial='', paintedPartial='';
   const partialBox=$('partial'), partialNode=document.createTextNode(''); $('partialText').append(partialNode);
   const closeToBottom=()=>thread.scrollHeight-thread.scrollTop-thread.clientHeight<=32;
   function tell(type, params = {}) { host.postMessage(Object.assign({type}, params)); }
@@ -109,7 +109,8 @@
     nextPartial = typeof text==='string' ? text.slice(0,LIMIT.reply) : '';
     if (!nextPartial) {
       if(partialFrame) cancelAnimationFrame(partialFrame);partialFrame=0;
-      if(paintedPartial)partialNode.data='';paintedPartial='';partialBox.hidden=true;return;
+      if(paintedPartial)partialNode.data='';paintedPartial='';partialBox.hidden=true;
+      $('waiting').hidden=!busy;return;
     }
     if(partialFrame || nextPartial===paintedPartial)return;
     partialFrame=requestAnimationFrame(()=>{
@@ -117,7 +118,8 @@
       const next=clip(nextPartial,LIMIT.reply).text;
       if(next.startsWith(paintedPartial)) partialNode.appendData(next.slice(paintedPartial.length));
       else partialNode.data=next;
-      paintedPartial=next;partialBox.hidden=!next;if(stick)thread.scrollTop=thread.scrollHeight;
+      paintedPartial=next;partialBox.hidden=!next;$('waiting').hidden=!busy||!!next;
+      if(stick)thread.scrollTop=thread.scrollHeight;
     });
   }
   // An unsent draft survives a hidden/recreated view only while its extension host
@@ -147,44 +149,28 @@
     $('send').hidden=busy; $('cancel').hidden=!busy;
     $('attach').disabled=!ready||busy;
     $('apply').disabled=busy||!proposal; $('editBar').hidden=!proposal;
-    $('waiting').hidden=!busy||!!nextPartial; checkInput();
+    $('waiting').hidden=!busy||!!paintedPartial; checkInput();
   }
   function endPending() {
     clearTimeout(acknowledgementTimer); acknowledgementTimer=0; sendPending=null;
   }
-  function sameStreamingWindow(data) {
-    // Native providers may emit several chunks per paint. Avoid re-encoding a
-    // stable transcript and avoid a forced layout on each one. Visible strings
-    // are compared, not just counts, so edits never get mistaken for progress.
-    const entries=data.entries;
-    if(!busy||!nextPartial||data.busy!==true||!data.partial||typeof data.partial!=='string'||
-       sendPending!==null||data.draftCleared===true||!Array.isArray(entries)||entries.length!==wireLength||
-       (Number.isSafeInteger(data.omitted)?data.omitted:0)!==wireOmitted||
-       safeText(data.error)!==hostError||safeText(data.notice)!==$('notice').textContent||
-       safeText(data.draftContext,350)!==$('contextLabel').textContent||
-       (data.canApply===true?safeText(data.proposalId,160):'')!==proposal)return false;
-    const offset=entries.length-records.length;
-    if(offset<0)return false;
-    for(let i=0;i<records.length;i++){
-      const a=records[i], b=entries[offset+i];
-      if(!b||a.cut||a.role!==b.role||a.text!==b.text)return false;
-    }
-    return true;
-  }
   function onState(data) {
-    if(sameStreamingWindow(data)){stream(data.partial);return;}
     const stick = forceBottom || closeToBottom();
     const nextBusy = data.busy === true, wasBusy=busy;
-    // Reserve a partial turn only when streaming; the total visible text, not
-    // just the completed history, remains within 32 turns and 64 KiB.
+    const nextId = nextBusy && typeof data.streamId==='string' && data.streamId.length<=128 ? data.streamId : '';
+    const streamChanged = streamId!==nextId;
+    if (streamChanged) stream(''); // discard queued/painted text from the previous turn
+    streamId=nextId;
     const hasPartial=nextBusy&&typeof data.partial==='string'&&data.partial.length>0;
-    const window = windowOf(data.entries, hasPartial ? LIMIT.reply : 0);
+    // Reserve capacity on the opening snapshot, before the first lightweight
+    // partial arrives, so token updates never have to rebuild or trim history.
+    const window = windowOf(data.entries, streamId || hasPartial ? LIMIT.reply : 0);
     const latest = window.items.at(-1);
     const assistant = latest && latest.role==='assistant' ? latest.text : '';
     const original = sendPending;
     const lastUser = window.items.findLast ? window.items.findLast(x=>x.role==='user') : window.items.slice().reverse().find(x=>x.role==='user');
     const omitted=Math.max(0,Number.isSafeInteger(data.omitted)?data.omitted:0);
-    wireOmitted=omitted;wireLength=Array.isArray(data.entries)?data.entries.length:0;logicalCount=omitted+wireLength;
+    logicalCount=omitted+(Array.isArray(data.entries)?data.entries.length:0);
     const error = safeText(data.error);
     if (!ready && !locallyEdited && typeof data.draft==='string') {
       const saved=clip(data.draft,LIMIT.input);
@@ -219,13 +205,17 @@
     if (stick) thread.scrollTop=thread.scrollHeight;
     forceBottom=false;
     if (error) status('');
-    else if (busy && !wasBusy) status('Request in progress.');
+    else if (busy && (!wasBusy||streamChanged)) status('Request in progress.');
     else if (assistant && (assistant!==lastAssistant || wasBusy)) status('SleepyCode reply available.');
     else if (wasBusy&&!busy) status('Request finished.');
     else if (data.notice) status(safeText(data.notice));
     lastAssistant=assistant;
   }
-  window.addEventListener('message',e=>{if(e.data && e.data.type==='state') onState(e.data);});
+  window.addEventListener('message',e=>{
+    const data=e.data;
+    if(data?.type==='state') onState(data);
+    else if(data?.type==='partial' && busy && streamId && data.streamId===streamId && typeof data.partial==='string') stream(data.partial);
+  });
   $('composer').addEventListener('submit',event=>{
     event.preventDefault(); checkInput(); if ($('send').disabled) return;
     flushDraft(); sentAtCount=logicalCount;sendPending=prompt.value; forceBottom=true; localError=''; updateError(); checkInput();
