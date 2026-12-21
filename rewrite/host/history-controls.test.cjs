@@ -47,3 +47,26 @@ test('late message-open completion after cancellation never shows a stale search
  assert.equal(provider.provideTextDocumentContent(u),'sample');stop.abort();release({uri:u,languageId:'plaintext',isClosed:false});
  await assert.rejects(task,e=>e.code==='conflict');assert.equal(shown,0);assert.equal(disposed,1);assert.equal(provider.provideTextDocumentContent(u),'');
 });
+
+test('sign-out is delivered even when the previous private frame has not acknowledged',async()=>{
+ const binding={},auth={status:'signedIn',model:'fixture-model'},a={snapshot:()=>auth,binding:()=>binding,historyScope:()=>'de42e62c-c3f8-4dc5-8d71-0ec93ad77561',dispose(){}};
+ const {h}=fixture();h.deps.account=a;h.accountInstance=a;h.syncPrivacy();
+ const privateWord='private frame fixture',frames=[];let acknowledge;
+ h.view={visible:true,webview:{postMessage:x=>{frames.push(x);return frames.length===1?new Promise(r=>acknowledge=r):Promise.resolve(true);}}};
+ h.base={entries:[{role:'user',text:privateWord}],omitted:0,busy:false};h.draft=privateWord;h.post();
+ const first=frames[0];assert.equal(first.entries[0].text,privateWord);assert.equal(first.historyMode,'private');
+ h.post({recoverDraft:privateWord});auth.status='signedOut';h.post();
+ assert.equal(frames[1].historyMode,'locked');assert.notEqual(frames[1].historyViewId,first.historyViewId);assert.ok(frames[1].historyEpoch>first.historyEpoch);
+ assert(!JSON.stringify(frames[1]).includes(privateWord));
+ acknowledge(true);await new Promise(resolve=>setImmediate(resolve));
+ assert(!frames.slice(1).some(f=>JSON.stringify(f).includes(privateWord)));
+ h.dispose();
+});
+
+test('a noncanonical extension storage location remains a stable temporary chat, never a fallback filesystem path',()=>{
+ const {h}=fixture();h.c.storageUri={scheme:'file',fsPath:'/synthetic/../not-a-canonical-folder'};
+ h.syncPrivacy();assert.equal(h.historyMode,'sessionOnly');assert.equal(h.space,undefined);
+ const id=h.historyViewId,epoch=h.historyEpoch;h.draft='temporary only';
+ for(let n=0;n<4;n++){assert.equal(h.syncPrivacy(),false);assert.equal(h.historyViewId,id);assert.equal(h.historyEpoch,epoch);assert.equal(h.draft,'temporary only');}
+ assert.equal(h.store.name,undefined);h.dispose();
+});
