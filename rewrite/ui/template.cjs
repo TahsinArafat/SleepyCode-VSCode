@@ -17,19 +17,44 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
 <div class="app">
   <header class="masthead">
     <div class="wordmark"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M7.6 5.5 3.2 10l4.4 4.5M12.4 5.5l4.4 4.5-4.4 4.5"/></svg></span><h1>SleepyCode</h1></div>
-    <div class="header-actions">
-      <button id="configure" class="icon-button" type="button" title="Configure model and API key" aria-label="Configure model and API key"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 6h4m4 0h6M3 14h8m4 0h2"/><circle cx="9" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></svg></button>
+    <div id="headerActions" class="header-actions" hidden>
+      <button id="account" class="icon-button" type="button" title="SleepyAI account" aria-label="SleepyAI account"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="10" cy="6.7" r="3"/><path d="M4.2 16.3v-1a5.8 5.8 0 0 1 11.6 0v1"/></svg></button>
       <button id="clear" class="icon-button" type="button" title="Clear conversation" aria-label="Clear conversation" disabled><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4.5 5.5h11M8 5.5V4h4v1.5m-6 0 .7 10.1a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L14 5.5M8.6 8.4v5.3m2.8-5.3v5.3"/></svg></button>
     </div>
   </header>
-  <div class="thread-tools">
+  <main id="authGate" class="auth-gate" aria-labelledby="authTitle" tabindex="-1">
+    <div class="auth-content">
+      <p class="eyebrow"><span></span> SLEEPYAI ACCOUNT</p>
+      <h2 id="authTitle">Sign in to SleepyCode</h2>
+      <p id="authSummary" class="auth-summary">Ask about your code, review a change, or get help with an edit.</p>
+      <div id="challenge" class="challenge" hidden>
+        <span>Verification code</span>
+        <code id="userCode"></code>
+        <p>Use this code only on the official SleepyAI page.</p>
+      </div>
+      <div id="authActions" class="auth-actions">
+        <button id="signIn" class="primary" type="button" aria-describedby="authBrowser" disabled>Sign in with SleepyAI <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M8 5H4v11h11v-4M11 4h5v5M16 4l-7 7"/></svg></button>
+        <button id="cancelSignIn" class="secondary" type="button" hidden>Cancel sign-in</button>
+        <button id="reopenSignIn" class="secondary" type="button" hidden>Open SleepyAI again</button>
+      </div>
+      <p id="authBrowser" class="auth-browser">Your browser opens so you can sign in securely on SleepyAI.</p>
+      <p id="authDetail" class="feedback info" role="status" hidden></p>
+      <button id="openLocal" class="local-option" type="button" hidden>Read this local conversation</button>
+    </div>
+  </main>
+  <div id="sessionTools" class="session-tools" hidden>
+    <div class="identity"><span class="identity-dot" aria-hidden="true"></span><span id="accountLabel" class="account-label" dir="auto"></span><span id="plan" class="plan" hidden></span></div>
+    <button id="selectModel" class="model-button" type="button"><span id="modelLabel" dir="auto">Choose model</span><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 8 4 4 4-4"/></svg></button>
+  </div>
+  <div id="localBar" class="local-bar" hidden><div><strong id="localName"></strong><small>Local history · Read only</small></div><button id="localBack" class="secondary" type="button">Back to sign-in</button></div>
+  <div id="threadTools" class="thread-tools" hidden>
     <button id="threads" class="thread-picker" type="button" aria-label="Chat context loading" disabled>
       <span id="threadKind" class="thread-kind" aria-hidden="true">CHAT</span>
       <span id="threadName" class="thread-name" dir="auto">Loading chat…</span>
       <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 8 4 4 4-4"/></svg>
     </button>
   </div>
-  <main id="thread" tabindex="0" aria-label="Conversation">
+  <main id="thread" tabindex="0" aria-label="Conversation" hidden>
     <section id="welcome" aria-labelledby="welcomeTitle">
       <p class="eyebrow"><span></span> CODE ASSISTANT</p>
       <h2 id="welcomeTitle">What are you<br>working on?</h2>
@@ -44,7 +69,7 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
     <div id="partial" class="message assistant" hidden><div class="byline">SleepyCode · writing</div><div id="partialText" class="message-body" aria-live="off"></div></div>
     <div id="waiting" class="waiting" hidden><span aria-hidden="true"></span> Waiting for a reply…</div>
   </main>
-  <footer class="dock">
+  <footer id="dock" class="dock" hidden>
     <div id="notice" class="feedback info" hidden></div>
     <div id="error" class="feedback problem" role="alert" hidden></div>
     <div id="editBar" class="edit-bar" hidden><span>Edit available</span><button id="apply" type="button">Review edit</button></div>

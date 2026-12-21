@@ -10,6 +10,9 @@
   let records = [], ready = false, busy = false, sendPending = null, acknowledgementTimer = 0;
   let proposal = '', attached = false, inputBytes = 0, composition = false;
   let threadId=0, threadName='';
+  let auth={status:'signedOut'}, seenSession=false, readingLocal=false, hasLocalHistory=false;
+  const chatOpen=()=>auth.status==='signedIn';
+  const localAvailable=()=>hasLocalHistory&&(auth.status==='signedOut'||auth.status==='unavailable');
   let hostError = '', localError = '', forceBottom = false, lastAssistant = '';
   let logicalCount=0, sentAtCount=0, draftTimer=0, syncedDraft='', locallyEdited=false;
   let streamId='', partialFrame=0, nextPartial='', paintedPartial='';
@@ -24,6 +27,48 @@
   function setShownText(el, value) { el.hidden = !value; setText(el, value); }
   function updateError() { setShownText($('error'), localError || hostError); }
   function safeText(value, units = 700) { return typeof value === 'string' ? value.slice(0,units) : ''; }
+
+  // Pass through only display fields. URLs, auth tokens and provider secrets
+  // have no webview representation; OAuth actions go to the host by type only.
+  function authState(raw) {
+    const status=['signedOut','checking','signingIn','signedIn','unavailable'].includes(raw?.status) ? raw.status : 'signedOut';
+    const clean=(v,n)=>safeText(v,n).replace(/\s+/gu,' ').trim();
+    const userCode=raw?.userCode;
+    const challenge=status==='signingIn'&&typeof userCode==='string'&&userCode.length>=4&&userCode.length<=24&&userCode===userCode.trim()&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(userCode) ? userCode : '';
+    return {status, challenge, canReopen:status==='signingIn'&&raw?.canReopen===true,
+      detail:clean(raw?.detail,420),label:status==='signedIn'?clean(raw?.label,128):'',
+      plan:status==='signedIn'?clean(raw?.plan,64):'',model:status==='signedIn'?clean(raw?.model,128):''};
+  }
+  function renderAuth() {
+    const connected=chatOpen(), pending=auth.status==='signingIn', checking=auth.status==='checking';
+    const unavailable=auth.status==='unavailable';
+    const title=checking?'Checking your SleepyAI session':pending?'Finish signing in':unavailable?'Sign-in unavailable':'Sign in to SleepyCode';
+    const summary=checking?'Checking whether this editor is signed in.':pending?'Approve the request in your browser, then return here.':unavailable?'SleepyCode can’t connect to account sign-in right now.':'Ask about your code, review a change, or get help with an edit.';
+    if(!localAvailable()) readingLocal=false;
+    $('authGate').hidden=connected||readingLocal;
+    $('headerActions').hidden=$('sessionTools').hidden=$('threadTools').hidden=$('dock').hidden=!connected;
+    $('localBar').hidden=!readingLocal; thread.hidden=!connected&&!readingLocal;
+    $('openLocal').hidden=!localAvailable();
+    setText($('localName'),threadName);
+    setText($('authTitle'),title); setText($('authSummary'),summary);
+    $('authActions').hidden=checking||unavailable;
+    $('signIn').hidden=pending||checking||unavailable; $('signIn').disabled=!ready||auth.status!=='signedOut';
+    $('authBrowser').hidden=pending||checking||unavailable;
+    $('cancelSignIn').hidden=!pending; $('reopenSignIn').hidden=!auth.canReopen;
+    $('challenge').hidden=!auth.challenge; setText($('userCode'),auth.challenge||'');
+    setShownText($('authDetail'),connected?'':auth.detail||'');
+    const name=connected?(auth.label||'SleepyAI account'):'', plan=connected?auth.plan:'';
+    const identity=name+(plan?' · '+plan:'');
+    setText($('accountLabel'),name); setShownText($('plan'),plan);
+    $('accountLabel').title=identity;
+    $('account').title=identity||'SleepyAI account';
+    $('account').setAttribute('aria-label',identity ? 'SleepyAI account: '+identity+'. Manage account or sign out' : 'SleepyAI account');
+    const model=connected&&auth.model ? auth.model : 'Choose model';
+    setText($('modelLabel'),model); $('selectModel').title=model;
+    $('selectModel').setAttribute('aria-label',auth.model?'Model: '+model+'. Change model':'Choose a model');
+    setText($('inputHint'),auth.model?'Enter to send · Shift+Enter for a new line':'Choose a model to send messages.');
+    return title;
+  }
 
   // Prefix work is bounded even if a host sends an unexpectedly large string.
   function clip(value, limit) {
@@ -130,7 +175,7 @@
   // lives. Never call VS Code setState: pasted code must not be silently persisted.
   function flushDraft(force=false) {
     clearTimeout(draftTimer);draftTimer=0;
-    if(!ready || !locallyEdited)return;
+    if(!ready || !chatOpen() || !locallyEdited)return;
     const value=prompt.value, valid=clip(value,LIMIT.input);
     const text=valid.cut ? '' : value;
     if(force || text!==syncedDraft){syncedDraft=text;tellThread('draft',{text});}
@@ -146,15 +191,16 @@
     $('count').hidden=!show; $('count').classList.toggle('invalid',over);
     setText($('count'),show ? (over?'Too long; draft not retained: ':'') + inputBytes.toLocaleString('en-US')+' / 16,384 bytes':'');
     if (over) prompt.setAttribute('aria-describedby','inputHint count'); else prompt.setAttribute('aria-describedby','inputHint');
-    $('send').disabled = !ready || busy || sendPending !== null || over || !prompt.value.trim();
-    $('clear').disabled = !ready || busy || (!records.length&&!attached&&!prompt.value);
-    picker.disabled=!ready||busy||sendPending!==null;
+    $('send').disabled = !ready || !chatOpen() || !auth.model || busy || sendPending !== null || over || !prompt.value.trim();
+    $('clear').disabled = !ready || !chatOpen() || busy || (!records.length&&!attached&&!prompt.value);
+    picker.disabled=!ready||!chatOpen()||busy||sendPending!==null;
+    $('selectModel').disabled=picker.disabled; $('account').disabled=!ready||!chatOpen()||busy;
     if(ready) picker.title=threadName+' · '+(picker.disabled?'Wait for the request or press Stop before switching.':'Manage chats and threads');
   }
   function controls() {
-    $('send').hidden=busy; $('cancel').hidden=!busy; prompt.disabled=!ready;
-    $('attach').disabled=!ready||busy;
-    $('apply').disabled=busy||!proposal; $('editBar').hidden=!proposal;
+    $('send').hidden=busy; $('cancel').hidden=!busy; prompt.disabled=!ready||!chatOpen();
+    $('attach').disabled=!ready||!chatOpen()||busy;
+    $('apply').disabled=!chatOpen()||busy||!proposal; $('editBar').hidden=!proposal;
     $('waiting').hidden=!busy||!!paintedPartial; checkInput();
   }
   function endPending() {
@@ -162,7 +208,13 @@
   }
   function onState(data) {
     if(!Number.isSafeInteger(data.threadId)||data.threadId<0) return;
-    const threadChanged=ready&&data.threadId!==threadId, reset=threadChanged||data.draftCleared===true;
+    const before=auth.status, focused=document.activeElement, focusWasInAuth=$('authGate').contains(focused);
+    const focusWasInChat=[$('headerActions'),$('sessionTools'),$('threadTools'),$('dock'),thread].some(region=>region.contains(focused));
+    auth=authState(data.auth);
+    const connected=chatOpen(), sessionEnded=seenSession&&auth.status==='signedOut';
+    if(sessionEnded){seenSession=false;readingLocal=false;}
+    if(connected)seenSession=true;
+    const threadChanged=ready&&data.threadId!==threadId, reset=threadChanged||sessionEnded||data.draftCleared===true;
     const previousName=threadName;
     const promptWasFocused=threadChanged&&document.activeElement===prompt;
     if(threadChanged) {
@@ -179,7 +231,7 @@
     picker.setAttribute('aria-label',labelText+'. Manage chats and threads');
     thread.setAttribute('aria-label','Conversation: '+labelText);
     const stick = threadChanged || forceBottom || closeToBottom();
-    const nextBusy = !reset&&data.busy === true, wasBusy=busy;
+    const nextBusy = connected&&!reset&&data.busy === true, wasBusy=busy;
     const nextId = nextBusy && typeof data.streamId==='string' && data.streamId.length<=128 ? data.streamId : '';
     const streamChanged = streamId!==nextId;
     if (streamChanged||reset) stream(''); // discard queued/painted text from the previous turn
@@ -195,7 +247,7 @@
     const omitted=Math.max(0,Number.isSafeInteger(data.omitted)?data.omitted:0);
     logicalCount=omitted+(Array.isArray(data.entries)?data.entries.length:0);
     const error = safeText(data.error);
-    if (!reset && !ready && !locallyEdited && typeof data.draft==='string') {
+    if (connected && !reset && !ready && !locallyEdited && typeof data.draft==='string') {
       const saved=clip(data.draft,LIMIT.input);
       if(!saved.cut){prompt.value=saved.text;syncedDraft=saved.text;}
     }
@@ -216,16 +268,16 @@
     setShownText($('omitted'),hidden ? hidden+' earlier '+(hidden===1?'message is':'messages are')+' outside this window.' : '');
     reconcile(window.items);
     $('welcome').hidden=!!records.length||nextBusy;
-    const label=reset?'':safeText(data.draftContext,350);
+    const label=reset||!connected?'':safeText(data.draftContext,350);
     attached=!!label; setShownText($('contextLabel'),label); $('context').hidden=!attached;
     $('attach').title=attached?'Change or remove attached selection':'Attach selected editor text';
     $('attach').setAttribute('aria-label',$('attach').title);
-    proposal=!reset&&data.canApply===true ? safeText(data.proposalId,160) : '';
+    proposal=connected&&!reset&&data.canApply===true ? safeText(data.proposalId,160) : '';
     busy=nextBusy; ready=true; hostError=error; localError=''; updateError();
     // A named request is provisional until the pair is saved. Restore the
     // failed/canceled prompt only in the same idle conversation and only into
     // an empty composer; it remains volatile and is never automatically sent.
-    if (!reset && threadId>0 && !busy && prompt.value==='' && typeof data.recoverDraft==='string' && data.recoverDraft) {
+    if (connected && !reset && threadId>0 && !busy && prompt.value==='' && typeof data.recoverDraft==='string' && data.recoverDraft) {
       const recovered=clip(data.recoverDraft,LIMIT.input);
       if(!recovered.cut&&recovered.text.trim()){
         prompt.value=recovered.text;locallyEdited=true;flushDraft(true);
@@ -233,11 +285,19 @@
     }
     setShownText($('notice'),safeText(data.notice));
     $('cancel').disabled=false;
+    hasLocalHistory=window.items.length>0;
+    const authTitle=renderAuth();
     stream(hasPartial ? data.partial : ''); controls();
-    if(promptWasFocused&&!picker.disabled) picker.focus();
+    if(before!==auth.status && (focusWasInAuth||(!connected&&before==='signedIn'&&focusWasInChat))) {
+      if(connected) (auth.model?prompt:$('selectModel')).focus();
+      else if(auth.status==='signingIn') $('cancelSignIn').focus();
+      else if(auth.status==='signedOut') $('signIn').focus();
+      else $('authGate').focus();
+    } else if(promptWasFocused&&!picker.disabled) picker.focus();
     if (stick) thread.scrollTop=thread.scrollHeight;
     forceBottom=false;
-    if (error) status('');
+    if (before!==auth.status) status(connected?'Signed in to SleepyAI.':authTitle+'.');
+    else if (!connected || error) status('');
     else if (threadChanged) status('Opened '+labelText+'.');
     else if (previousName && previousName!==threadName) status('Renamed local thread to '+threadName+'.');
     else if (busy && (!wasBusy||streamChanged)) status('Request in progress.');
@@ -248,7 +308,7 @@
   }
   function captureDraft(data) {
     const nonce=data.nonce;
-    if(!ready||document.visibilityState!=='visible'||data.threadId!==threadId||
+    if(!ready||!chatOpen()||document.visibilityState!=='visible'||data.threadId!==threadId||
        typeof nonce!=='string'||nonce.length!==36||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(nonce))return;
     // A native palette switch can arrive before the edit debounce. Answer only
     // this host challenge; never flush, truncate, persist or send the user's input.
@@ -279,14 +339,26 @@
     }
   });
   $('cancel').addEventListener('click',()=>{if(busy){$('cancel').disabled=true;tellThread('cancel');}});
-  $('configure').addEventListener('click',()=>tell('configure'));
+  $('signIn').addEventListener('click',()=>{if(ready&&auth.status==='signedOut')tell('signIn');});
+  $('cancelSignIn').addEventListener('click',()=>{if(auth.status==='signingIn')tell('cancelSignIn');});
+  $('reopenSignIn').addEventListener('click',()=>{if(auth.canReopen)tell('reopenSignIn');});
+  $('selectModel').addEventListener('click',()=>{if(!$('selectModel').disabled)tell('selectModel');});
+  $('account').addEventListener('click',()=>{if(!$('account').disabled)tell('account');});
+  $('openLocal').addEventListener('click',()=>{
+    if(!localAvailable())return;
+    readingLocal=true;renderAuth();$('localBack').focus();
+  });
+  $('localBack').addEventListener('click',()=>{
+    readingLocal=false;renderAuth();
+    if(!$('openLocal').hidden)$('openLocal').focus();
+  });
   picker.addEventListener('click',()=>{if(!picker.disabled){flushDraft();tell('threads');}});
-  $('attach').addEventListener('click',()=>{if(ready&&!busy)tellThread('attachSelection');});
+  $('attach').addEventListener('click',()=>{if(ready&&chatOpen()&&!busy)tellThread('attachSelection');});
   $('apply').addEventListener('click',()=>{if(proposal&&!busy){$('apply').disabled=true;tellThread('apply',{id:proposal});}});
   // Controller shows VS Code's native confirmation; it publishes draftCleared
   // only after confirmation. Do not discard a draft for a canceled dialog.
   $('clear').addEventListener('click',()=>{if(!busy&&!$('clear').disabled)tellThread('clear');});
-  function starter(question) {if(!prompt.value){prompt.value=question;edited();}prompt.focus();prompt.setSelectionRange(prompt.value.length,prompt.value.length);}
+  function starter(question) {if(!chatOpen())return;if(!prompt.value){prompt.value=question;edited();}prompt.focus();prompt.setSelectionRange(prompt.value.length,prompt.value.length);}
   $('explain').addEventListener('click',()=>starter('Explain how this function works:\n'));
   $('review').addEventListener('click',()=>starter('Review this change and suggest an improvement:\n'));
   document.addEventListener('visibilitychange',()=>{if(document.hidden)flushDraft();});
