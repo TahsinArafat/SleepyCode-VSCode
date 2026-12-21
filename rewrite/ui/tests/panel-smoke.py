@@ -17,14 +17,30 @@ from playwright.sync_api import sync_playwright
 
 UI = Path(__file__).resolve().parents[1]
 MOCK = """(() => {
-  const sent = [];
-  window.acquireVsCodeApi = () => Object.freeze({postMessage: v => sent.push(v)});
+  const sent = [], scopeErrors = [];
+  const unscoped=new Set(['ready','signIn','cancelSignIn','reopenSignIn','selectModel','account']);
+  const authenticated={status:'signedIn',model:'fixture/model'};
+  let historyEpoch=0, kind='locked';
+  const scope=()=>({historyEpoch,historyViewId:'d0da6a4b-f723-4c2d-96a8-'+historyEpoch.toString(16).padStart(12,'0')});
   const dispatch = data => window.dispatchEvent(new MessageEvent("message", {data}));
+  window.acquireVsCodeApi = () => Object.freeze({postMessage: m => {
+    const active=scope();
+    if(unscoped.has(m.type)? ('historyViewId' in m||'historyEpoch' in m||'threadId' in m):
+       (m.historyViewId!==active.historyViewId||m.historyEpoch!==active.historyEpoch||!Number.isSafeInteger(m.threadId)))scopeErrors.push(m.type);
+    sent.push(m);
+  }});
   window.__fixture = {
-    sent,
-    state: args => dispatch(Object.assign({type:'state',busy:false,entries:[],threadId:0,auth:{status:'signedIn',model:'fixture/model'}},args)),
-    partial: args => dispatch(Object.assign({type:'partial'},args)),
-    capture: args => dispatch(Object.assign({type:'captureDraft'},args))
+    sent, scope, scopeErrors, frame:dispatch,
+    state: args => {
+      const auth=Object.hasOwn(args,'auth')?args.auth:authenticated;
+      const mode=Object.hasOwn(args,'historyMode')?args.historyMode:(auth?.status==='signedIn'?'private':'locked');
+      const next=auth?.status==='signedIn'?mode:'locked';
+      if(args.rotateScope||next!==kind){historyEpoch++;kind=next;}
+      const m=Object.assign({type:'state',busy:false,entries:[],threadId:0,auth,historyMode:mode},scope(),args);
+      delete m.rotateScope; dispatch(m);
+    },
+    partial: args => dispatch(Object.assign({type:'partial'},scope(),args)),
+    capture: args => dispatch(Object.assign({type:'captureDraft'},scope(),args))
   };
 })();"""
 NONCE = 'fixtureOnlyNonce0123456789'
@@ -75,7 +91,13 @@ def run_browser(root, args):
                 page.add_init_script(MOCK); page.goto(origin,wait_until='load')
                 page.evaluate('(tokens)=>{for(const [k,v] of Object.entries(tokens))document.documentElement.style.setProperty(k,v)}',COLORS[theme])
                 if width==200: page.emulate_media(forced_colors='active')
-                sent=lambda:page.evaluate('window.__fixture.sent.filter(x=>x.type!=="draft")')
+                def strip_scope(m):
+                    return {key:value for key,value in m.items() if key not in ('historyViewId','historyEpoch')}
+                def sent():
+                    return [strip_scope(r) for r in page.evaluate('window.__fixture.sent.filter(x=>x.type!=="draft")')]
+                def scope():
+                    return page.evaluate('window.__fixture.scope()')
+                def raw(**kwargs): page.evaluate('x=>window.__fixture.frame(x)',kwargs)
                 def until(predicate):
                     # Poll through Playwright's automation context; do not weaken production CSP for eval.
                     deadline=time.monotonic()+3.5
@@ -101,7 +123,7 @@ def run_browser(root, args):
                 expect(sent()==[{'type':'ready'}], 'initial handshake only')
                 page.evaluate('window.__fixture.capture({threadId:0,nonce:"c7e6074b-f723-4c2d-96a8-8064b4081d03"})')
                 expect(sent()==[{'type':'ready'}], 'unready view cannot return a draft snapshot')
-                state(threadId=None)
+                raw(type='state',threadId=0,historyMode='private',auth={'status':'signedIn','model':'fixture/model'})
                 expect(page.locator('#signIn').is_disabled() and page.locator('#prompt').is_disabled(),'no action before the first valid state')
                 state(auth=None)
                 expect(page.locator('#authGate').is_visible() and page.get_by_role('button',name='Sign in with SleepyAI').count()==1,'missing auth safely defaults to account onboarding')
@@ -127,39 +149,30 @@ def run_browser(root, args):
                 page.locator('#cancelSignIn').click(); expect(sent()[-1]=={'type':'cancelSignIn'},'cancel requests native stop')
                 state(auth={'status':'unavailable','detail':'Try again later.'})
                 expect(page.locator('#authDetail').inner_text()=='Try again later.' and page.locator('#signIn').is_hidden(),'known unavailable state has explanation rather than fake button')
-                state(auth={'status':'signedOut'},entries=[{'role':'assistant','text':'Saved local explanation'}])
-                expect(page.locator('#thread').is_hidden() and page.locator('#openLocal').is_visible(),'local transcript remains private until read-only view explicitly opened')
-                page.locator('#openLocal').click()
-                expect(page.locator('#localBar').is_visible() and page.locator('#messages').inner_text().endswith('Saved local explanation') and page.locator('#dock').is_hidden() and page.locator('#threads').is_hidden() and page.locator('#threadHistory').is_hidden(),'ordinary signed-out chat works read-only but has no named thread tools')
-                page.locator('#localBack').click(); expect(page.locator('#authGate').is_visible() and page.locator('#thread').is_hidden(),'return to onboarding without changing local data')
-                local_rows=[{'role':'assistant','text':'A local saved conversation'}]
-                history_calls=len(sent())
-                state(threadId=83,threadName='Read-only named thread',auth={'status':'signedOut'},entries=local_rows)
-                expect(page.locator('#openLocal').is_visible() and page.locator('#threadHistory').is_hidden() and len(sent())==history_calls,'no eager native history request in signed-out onboarding')
-                page.locator('#openLocal').click()
-                expect(page.locator('#threadHistory').is_visible() and page.locator('#threads').is_hidden() and page.locator('#dock').is_hidden(),'only explicit signed-out named history permits the native local action')
-                expect(page.locator('#threadHistory').get_attribute('aria-label')=='Thread history: Read-only named thread','local history action names the selected thread')
-                page.locator('#localBack').focus(); page.keyboard.press('Tab')
-                expect(page.evaluate('document.activeElement.id==="threadHistory"'),'read-only history action reachable by keyboard')
-                page.keyboard.press('Enter')
-                expect(sent()[-1]=={'type':'threadHistory','threadId':83},'read-only history invokes native chooser with scope only')
-                image('read-only-thread-history-'+str(width)+'-'+theme)
-                state(threadId=83,threadName='Read-only named thread',auth={'status':'signedOut'},entries=local_rows,historyBusy=True)
-                expect(page.locator('#threadHistory').is_disabled() and not page.locator('#waiting').is_visible(),'native history busy does not look like a model reply')
-                state(threadId=84,threadName='Another local thread',auth={'status':'signedOut'},entries=local_rows)
-                page.locator('#threadHistory').click()
-                expect(sent()[-1]=={'type':'threadHistory','threadId':84},'signed-out local switch cannot use prior thread ID')
-                count_before_hidden=len(sent())
-                page.evaluate("""() => {
-                  Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
-                  try {
-                    document.dispatchEvent(new Event('visibilitychange'));
-                    document.getElementById('threadHistory').dispatchEvent(new MouseEvent('click'));
-                  } finally {delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange'));}
-                }""")
-                expect(len(sent())==count_before_hidden and not page.locator('#threadHistory').is_disabled(),'hidden view never dispatches a history action and the visible view recovers')
-                page.locator('#localBack').click()
-                expect(page.locator('#threadHistory').is_hidden(),'closing local read-only view removes access')
+                def baggage(marker):
+                    return {
+                      'threadId':83,'threadName':marker+' thread','omitted':18,
+                      'entries':[{'role':'assistant','text':marker+' transcript'}],
+                      'draft':marker+' draft','recoverDraft':marker+' recovered','draftContext':marker+' selection',
+                      'notice':marker+' notice','error':marker+' error','busy':True,'streamId':'fixture-reused-id','partial':marker+' partial',
+                      'canApply':True,'proposalId':marker+' single edit',
+                      'fileContext':{'id':'c7e6074b-f723-4c2d-96a8-8064b4081d63','count':1,'bytes':100,'names':[marker+'.rs']},
+                      'fileProposal':{'id':'c7e6074b-f723-4c2d-96a8-8064b4081d64','count':1,'names':[marker+'.txt']},
+                    }
+                def has_marker(marker):
+                    return page.evaluate("""(marker) => {
+                      if(document.body.textContent.includes(marker)||document.getElementById('prompt').value.includes(marker)) return true;
+                      return [...document.querySelectorAll('[title],[aria-label]')].some(el=>[el.getAttribute('title'),el.getAttribute('aria-label')].some(v=>v?.includes(marker)));
+                    }""",marker)
+                def neutral(marker,detail):
+                    expect(not has_marker(marker) and page.locator('#messages li').count()==0 and page.locator('#prompt').input_value()=='' and page.locator('#dock').is_hidden() and page.locator('#thread').is_hidden() and page.locator('#fileEditBar').is_hidden() and page.locator('#context').is_hidden() and page.locator('#fileContext').is_hidden(),detail)
+                local_rows=[{'role':'assistant','text':'A current private saved conversation'}]
+                requests_before=len(sent())
+                for status_name in ['signedOut','checking','signingIn','unavailable']:
+                    marker='OLD_SCOPE_'+status_name
+                    state(auth={'status':status_name},historyMode='private',**baggage(marker))
+                    neutral(marker,status_name+' drops accidentally present conversation data before rendering')
+                expect(page.locator('#openLocal').count()==0 and page.locator('#localBar').count()==0 and len(sent())==requests_before,'unauthenticated welcome has no old-history affordance or eager read')
                 state(auth={'status':'signedIn','label':'Fixture <b>Tester</b>','plan':'Student'})
                 expect(page.locator('#accountLabel').inner_text()=='Fixture <b>Tester</b>' and page.locator('#accountLabel b').count()==0 and page.locator('#plan').inner_text()=='Student','known account name and plan render as text')
                 page.locator('#prompt').fill('Test with no model')
@@ -177,7 +190,7 @@ def run_browser(root, args):
                 page.locator('#account').focus(); page.keyboard.press('Tab')
                 expect(page.evaluate('document.activeElement.id==="selectModel"'),'model chooser reachable by Tab')
                 page.keyboard.press('Tab'); expect(page.evaluate('document.activeElement.id==="threads"'),'native thread chooser reachable by Tab')
-                page.keyboard.press('Enter'); expect(sent()[-1]=={'type':'threads'},'thread selection delegated to host from keyboard')
+                page.keyboard.press('Enter'); expect(sent()[-1]=={'type':'threads','threadId':0},'thread selection delegated to scoped host from keyboard')
                 page.keyboard.press('Tab'); expect(page.evaluate('document.activeElement.id==="thread"'),'keyboard reaches scrollable transcript'); page.locator('#thread').evaluate('e=>e.blur()')
                 image('welcome-'+str(width)+'-'+theme)
                 starter_count=len(sent()); page.get_by_role('button',name='Explain a function').click()
@@ -420,10 +433,15 @@ def run_browser(root, args):
                 }""")
                 expect(snapshots['invalid']==[],'challenge requires exact current numeric ID and canonical UUID')
                 expect(snapshots['hidden']==[],'hidden document does not answer draft challenges')
+                capture_present=scope()
+                expect(all(all(r[k]==v for k,v in capture_present.items()) for r in snapshots['bounded']+[snapshots['overflow'],snapshots['empty']]),'draft snapshots carry exact active presentation and epoch')
+                snapshots['bounded']=[strip_scope(m) for m in snapshots['bounded']]
+                snapshots['overflow']=strip_scope(snapshots['overflow'])
+                snapshots['empty']=strip_scope(snapshots['empty'])
                 expect(snapshots['bounded']==[{'type':'draftSnapshot','threadId':17,'nonce':'c7e6074b-f723-4c2d-96a8-8064b4081d03','text':'শুধু খসড়া\nLiteral draft   '}],'draft capture is immediate, exact and does not send a regular draft or request')
                 expect(snapshots['overflow']=={'type':'draftSnapshot','threadId':17,'nonce':'c7e6074b-f723-4c2d-96a8-8064b4081d04','hasUnsent':True} and snapshots['unmodified']==6000,'oversize UTF-8 draft stays in view and returns only unsent flag')
                 expect(snapshots['empty']=={'type':'draftSnapshot','threadId':17,'nonce':'c7e6074b-f723-4c2d-96a8-8064b4081d05','text':''},'empty visible draft explicitly acknowledged')
-                page.locator('#threads').click(); expect(sent()[-1]=={'type':'threads'},'named picker also opens the native switcher')
+                page.locator('#threads').click(); expect(sent()[-1]=={'type':'threads','threadId':17},'named picker opens the scoped native switcher')
                 page.locator('#attach').click(); expect(sent()[-1]=={'type':'attachSelection','threadId':17},'attachment belongs to active local thread')
                 state(threadId=17,threadName='Sidebar notes',entries=switch_rows,draftContext='New file.rs',canApply=True,proposalId='new-edit')
                 page.locator('#apply').click(); expect(sent()[-1]=={'type':'apply','id':'new-edit','threadId':17},'review is scoped to active thread')
@@ -476,9 +494,94 @@ def run_browser(root, args):
                 state(auth={'status':'checking'})
                 state(auth={'status':'signedOut','label':'should not appear'},draft='Old hidden draft',draftContext='Old account selection',fileContext=files_a,entries=[{'role':'assistant','text':'Saved conversation is retained locally'}])
                 expect(page.locator('#prompt').input_value()=='' and page.locator('#context').is_hidden() and page.locator('#fileContext').is_hidden() and page.locator('#attachFiles').is_disabled() and page.locator('#accountLabel').text_content()=='' and page.locator('#authGate').is_visible(),'signed-out transition clears old UI-only account, draft and both attachment types')
-                expect(page.locator('#openLocal').is_visible(),'existing local history still available after logout')
+                expect(page.locator('#openLocal').count()==0 and page.locator('#messages li').count()==0,'existing local history is not offered or rendered after logout')
                 page.reload(wait_until='load'); state(fileContext=files_a)
                 expect(page.locator('#fileContext').is_visible() and 'module.rs' in page.locator('#attachFiles').get_attribute('aria-label'),'first ready snapshot can show references approved before opening the view')
+                # Same displayed user, same selected model and same named number.
+                # Distinct presentation IDs are the only authoritative boundary.
+                same_auth={'status':'signedIn','label':'Same Display Name','model':'fixture/model'}
+                headline={'threadId':17,'threadName':'Same visible thread', 'auth':same_auth}
+                a_rows=[{'role':'assistant','text':'SCOPE_A transcript'}]
+                b_rows=[{'role':'assistant','text':'SCOPE_B transcript'}]
+                state(rotateScope=True,entries=a_rows,**headline)
+                old_scope=scope()
+                state(entries=a_rows,fileContext=dict(files_a,names=['SCOPE_A one.rs','SCOPE_A two.rs']),**headline)
+                page.locator('#prompt').fill('SCOPE_A sent prompt'); page.locator('#send').click()
+                expect(page.evaluate('window.__fixture.sent.at(-1)')==dict(old_scope,type='send',threadId=17,text='SCOPE_A sent prompt',fileId=files_a['id']),'request and approval share exact current presentation')
+                state(entries=a_rows+[{'role':'user','text':'SCOPE_A sent prompt'}],busy=True,streamId='reusable-stream',partial='SCOPE_A streaming',**headline)
+                page.locator('#partial').wait_for(state='visible')
+                new_frame=baggage('SCOPE_A')
+                new_frame.update(headline);new_frame.update(entries=b_rows,rotateScope=True,streamId='reusable-stream')
+                page.evaluate("""frame => {
+                  const f=window.__fixture;
+                  f.oldBox=document.querySelector('#prompt');
+                  f.oldRow=document.querySelector('#messages li');
+                  f.oldBox.value='SCOPE_A queued draft';f.oldBox.dispatchEvent(new Event('input'));
+                  f.partial({streamId:'reusable-stream',partial:'SCOPE_A queued paint'});
+                  f.state(frame);
+                  // An IME/input event can arrive after the replacement.
+                  f.oldBox.value='SCOPE_A detached input';f.oldBox.dispatchEvent(new Event('input'));
+                }""",new_frame)
+                paint()
+                current=scope()
+                expect(current['historyEpoch']>old_scope['historyEpoch'] and current['historyViewId']!=old_scope['historyViewId'],'same display identity has a fresh presentation')
+                expect(page.evaluate('window.__fixture.oldBox!==document.querySelector("#prompt") && window.__fixture.oldRow!==document.querySelector("#messages li")'),'account switch replaces old composer, undo/IME state and transcript nodes')
+                expect(page.locator('#messages li').count()==1 and page.locator('#messages').inner_text().endswith('SCOPE_B transcript') and not has_marker('SCOPE_A'),'old DOM, attachments, drafts, notices and partials cannot bleed into another account')
+                page.wait_for_timeout(235)
+                expect(page.evaluate('!window.__fixture.sent.some(r=>r.type==="draft" && /queued draft|detached input/.test(r.text))'),'queued old edit and detached composer cannot emit a draft after the switch')
+                old_frame=baggage('SCOPE_A')
+                old_frame.update(headline)
+                raw(type='state',historyMode='private',**old_scope,**old_frame)
+                raw(type='state',historyMode='private',historyEpoch=current['historyEpoch'],historyViewId=old_scope['historyViewId'],**old_frame)
+                raw(type='state',historyMode='private',historyEpoch=current['historyEpoch']+2,historyViewId=current['historyViewId'],**old_frame)
+                raw(type='state',historyMode='private',historyEpoch=current['historyEpoch'],**old_frame)
+                expect(page.locator('#messages').inner_text().endswith('SCOPE_B transcript') and not has_marker('SCOPE_A'),'lower epoch, wrong UUID, reused UUID at future epoch and missing UUID frames are ignored')
+                state(entries=b_rows,busy=True,streamId='reusable-stream',**headline)
+                raw(type='partial',streamId='reusable-stream',partial='SCOPE_A old stream',**old_scope)
+                raw(type='partial',streamId='reusable-stream',partial='SCOPE_A missing scope')
+                raw(type='partial',streamId='reusable-stream',partial='SCOPE_A wrong epoch',historyViewId=current['historyViewId'],historyEpoch=old_scope['historyEpoch'])
+                paint()
+                expect(page.locator('#partial').is_hidden() and not has_marker('SCOPE_A'),'same stream ID is insufficient across account presentations')
+                partial(streamId='reusable-stream',partial='SCOPE_B live stream')
+                page.locator('#partial').wait_for(state='visible')
+                expect(page.locator('#partialText').inner_text()=='SCOPE_B live stream','matching scoped provisional reply still works')
+                page.locator('#prompt').fill('SCOPE_B visible draft')
+                nonce='c7e6074b-f723-4c2d-96a8-8064b4081d65'
+                before_challenge=len(sent())
+                raw(type='captureDraft',threadId=17,nonce=nonce,**old_scope)
+                raw(type='captureDraft',threadId=17,nonce=nonce)
+                raw(type='captureDraft',threadId=17,nonce=nonce,historyViewId=current['historyViewId'],historyEpoch=old_scope['historyEpoch'])
+                expect(len(sent())==before_challenge,'old, missing and mismatched scoped draft challenges receive no text')
+                raw(type='captureDraft',threadId=17,nonce=nonce,**current)
+                expect(page.evaluate('window.__fixture.sent.at(-1)')==dict(current,type='draftSnapshot',nonce=nonce,threadId=17,text='SCOPE_B visible draft'),'current challenge receives only the active account draft')
+                state(entries=b_rows,**headline)
+                page.locator('#threadHistory').click()
+                expect(page.evaluate('window.__fixture.sent.at(-1)')==dict(current,type='threadHistory',threadId=17),'native history request is pinned to the current presentation')
+                locked_frame=baggage('SCOPE_B'); locked_frame['auth']={'status':'signedOut'}
+                state(**locked_frame)
+                neutral('SCOPE_B','sign-out removes current messages, draft and metadata from actual DOM')
+                raw(type='state',historyMode='private',entries=b_rows,**current,**headline)
+                neutral('SCOPE_B','late authenticated snapshot cannot re-open after sign-out')
+                # Even a malformed host life cycle that forgot to rotate cannot
+                # unlock a presentation once this panel saw it close.
+                state(rotateScope=True,entries=b_rows,**headline)
+                retired=scope()
+                raw(type='state',historyMode='locked',auth={'status':'signedOut'},**retired)
+                raw(type='state',historyMode='private',entries=b_rows,**retired,**headline)
+                neutral('SCOPE_B','retired same-epoch view cannot re-open with an old signed-in frame')
+                expect(page.locator('#account').get_attribute('title')=='SleepyAI account','retired scope cannot resurrect previous identity metadata')
+                state(rotateScope=True,historyMode='sessionOnly',auth=same_auth)
+                temp_scope=scope()
+                expect(page.locator('#historyModeNote').is_visible() and 'temporary' in page.locator('#historyModeNote').inner_text() and page.locator('#threads').is_hidden() and page.locator('#threadHistory').is_hidden() and page.locator('#welcome').is_visible(),'session-only mode explains temporary chat without saved-thread controls')
+                expect(page.locator('#thread').evaluate('t=>t.scrollTop')==0,'temporary empty welcome starts at the top even in narrow view')
+                expect(not has_marker(temp_scope['historyViewId']),'presentation UUID never enters visible or accessible DOM')
+                image('temporary-chat-'+str(width)+'-'+theme)
+                page.locator('#prompt').fill('Temporary example'); page.locator('#send').click()
+                expect(page.evaluate('window.__fixture.sent.at(-1)')==dict(temp_scope,type='send',threadId=0,text='Temporary example'),'temporary ordinary chat still dispatches a scoped request')
+                state(historyMode='sessionOnly',threadId=17,auth=same_auth,entries=b_rows)
+                neutral('SCOPE_B','session-only state may not render a named transcript')
+                expect(page.locator('#authTitle').inner_text()=='Private chat is locked','mixed named/temporary scope fails closed')
+                expect(page.evaluate('window.__fixture.scopeErrors')==[],'all conversation actions were scoped and account/ready actions were unscoped')
                 expect(not remote and not errors,'no external resource or JS error: '+str(remote)+str(errors))
                 context.close()
             browser.close()

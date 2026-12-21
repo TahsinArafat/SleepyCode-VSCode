@@ -3,7 +3,8 @@
   'use strict';
   const host = acquireVsCodeApi();
   const $ = id => document.getElementById(id);
-  const thread = $('thread'), messages = $('messages'), prompt = $('prompt'), picker = $('threads'), historyButton=$('threadHistory');
+  const thread = $('thread'), messages = $('messages'), picker = $('threads'), historyButton=$('threadHistory');
+  let prompt=$('prompt');
   const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {ignoreBOM:true});
   const LIMIT = {turns:32, input:16384, reply:24576, history:65536};
   const fence = String.fromCharCode(96).repeat(3);
@@ -11,10 +12,11 @@
   let proposal = '', attached = false, inputBytes = 0, composition = false;
   let selectedRangeLabel='', fileAttachment=null, fileProposal=null;
   let threadId=0, threadName='';
-  let auth={status:'signedOut'}, seenSession=false, readingLocal=false, hasLocalHistory=false, historyBusy=false;
-  const chatOpen=()=>auth.status==='signedIn';
-  const localAvailable=()=>hasLocalHistory&&(auth.status==='signedOut'||auth.status==='unavailable');
-  const historyVisible=()=>threadId>0&&hasLocalHistory&&(chatOpen()||readingLocal);
+  let historyViewId='', historyEpoch=-1, historyMode='locked', retiredHistoryView=false;
+  let auth={status:'signedOut'}, hasLocalHistory=false, historyBusy=false;
+  const chatOpen=()=>auth.status==='signedIn'&&historyMode!=='locked';
+  const privateChat=()=>chatOpen()&&historyMode==='private';
+  const historyVisible=()=>privateChat()&&threadId>0&&hasLocalHistory;
   const canOpenHistory=()=>ready&&historyVisible()&&!historyBusy&&!busy&&sendPending===null&&document.visibilityState==='visible';
   let hostError = '', localError = '', forceBottom = false, lastAssistant = '';
   let logicalCount=0, sentAtCount=0, draftTimer=0, syncedDraft='', locallyEdited=false;
@@ -22,9 +24,12 @@
   const partialBox=$('partial'), partialNode=document.createTextNode(''); $('partialText').append(partialNode);
   const closeToBottom=()=>thread.scrollHeight-thread.scrollTop-thread.clientHeight<=32;
   function tell(type, params = {}) { host.postMessage(Object.assign({type}, params)); }
-  // Identity is captured at dispatch, so the host can reject operations queued
-  // before a thread switch. Opening the native chooser is not a mutation.
-  function tellThread(type, params = {}) { if(ready) tell(type,{...params,threadId}); }
+  // The presentation is window-local and independent of the private store.
+  // Stamp it at dispatch so old drafts, edits and clicks cannot cross accounts.
+  function tellThread(type, params = {}) {
+    if(ready&&chatOpen()&&historyViewId)tell(type,{...params,threadId,historyViewId,historyEpoch});
+  }
+  const currentPresentation=data=>!!historyViewId&&data.historyViewId===historyViewId&&data.historyEpoch===historyEpoch;
   function setText(el, value) { if (el.textContent !== value) el.textContent = value; }
   function status(value) { setText($('announcement'), value); }
   function setShownText(el, value) { el.hidden = !value; setText(el, value); }
@@ -53,26 +58,24 @@
     if(historyButton.title!==title)historyButton.title=title;
   }
   function renderAuth() {
-    const connected=chatOpen(), pending=auth.status==='signingIn', checking=auth.status==='checking';
-    const unavailable=auth.status==='unavailable';
-    const title=checking?'Checking your SleepyAI session':pending?'Finish signing in':unavailable?'Sign-in unavailable':'Sign in to SleepyCode';
-    const summary=checking?'Checking whether this editor is signed in.':pending?'Approve the request in your browser, then return here.':unavailable?'SleepyCode can’t connect to account sign-in right now.':'Ask about your code, review a change, or get help with an edit.';
-    if(!localAvailable()) readingLocal=false;
-    $('authGate').hidden=connected||readingLocal;
-    $('headerActions').hidden=$('sessionTools').hidden=$('dock').hidden=picker.hidden=!connected;
-    $('threadTools').hidden=thread.hidden=!connected&&!readingLocal;
-    $('localBar').hidden=!readingLocal; threadHistoryControls();
-    $('openLocal').hidden=!localAvailable();
-    setText($('localName'),threadName);
-    if($('localName').title!==threadName)$('localName').title=threadName;
+    const connected=chatOpen(), signedIn=auth.status==='signedIn', locked=signedIn&&!connected;
+    const pending=auth.status==='signingIn', checking=auth.status==='checking', unavailable=auth.status==='unavailable';
+    const title=locked?'Private chat is locked':checking?'Checking your SleepyAI session':pending?'Finish signing in':unavailable?'Sign-in unavailable':'Sign in to SleepyCode';
+    const summary=locked?'Open Account to sign out, then sign in to try again.':checking?'Checking whether this editor is signed in.':pending?'Approve the request in your browser, then return here.':unavailable?'SleepyCode can’t connect to account sign-in right now.':'Ask about your code, review a change, or get help with an edit.';
+    $('authGate').hidden=connected;
+    $('headerActions').hidden=!signedIn;
+    $('sessionTools').hidden=$('dock').hidden=thread.hidden=$('clear').hidden=!connected;
+    $('threadTools').hidden=picker.hidden=!privateChat();
+    $('historyModeNote').hidden=!connected||historyMode!=='sessionOnly';
+    threadHistoryControls();
     setText($('authTitle'),title); setText($('authSummary'),summary);
-    $('authActions').hidden=checking||unavailable;
-    $('signIn').hidden=pending||checking||unavailable; $('signIn').disabled=!ready||auth.status!=='signedOut';
-    $('authBrowser').hidden=pending||checking||unavailable;
+    $('authActions').hidden=locked||checking||unavailable;
+    $('signIn').hidden=locked||pending||checking||unavailable; $('signIn').disabled=!ready||auth.status!=='signedOut';
+    $('authBrowser').hidden=locked||pending||checking||unavailable;
     $('cancelSignIn').hidden=!pending; $('reopenSignIn').hidden=!auth.canReopen;
     $('challenge').hidden=!auth.challenge; setText($('userCode'),auth.challenge||'');
     setShownText($('authDetail'),connected?'':auth.detail||'');
-    const name=connected?(auth.label||'SleepyAI account'):'', plan=connected?auth.plan:'';
+    const name=signedIn?(auth.label||'SleepyAI account'):'', plan=connected?auth.plan:'';
     const identity=name+(plan?' · '+plan:'');
     setText($('accountLabel'),name); setShownText($('plan'),plan);
     $('accountLabel').title=identity;
@@ -80,7 +83,7 @@
     $('account').setAttribute('aria-label',identity ? 'SleepyAI account: '+identity+'. Manage account or sign out' : 'SleepyAI account');
     const model=connected&&auth.model ? auth.model : 'Choose model';
     setText($('modelLabel'),model); $('selectModel').title=model;
-    $('selectModel').setAttribute('aria-label',auth.model?'Model: '+model+'. Change model':'Choose a model');
+    $('selectModel').setAttribute('aria-label',connected&&auth.model?'Model: '+model+'. Change model':'Choose a model');
     $('keyboardHint').hidden=!auth.model;$('needsModel').hidden=!!auth.model;
     return title;
   }
@@ -250,6 +253,7 @@
     if(force || text!==syncedDraft){syncedDraft=text;tellThread('draft',{text});}
   }
   function edited() {
+    if(!ready||!chatOpen())return;
     locallyEdited=true;checkInput();clearTimeout(draftTimer);draftTimer=setTimeout(flushDraft,180);
   }
   function checkInput() {
@@ -262,11 +266,12 @@
     if (over) prompt.setAttribute('aria-describedby','inputHint count'); else prompt.setAttribute('aria-describedby','inputHint');
     $('send').disabled = !ready || !chatOpen() || !auth.model || busy || sendPending !== null || over || !prompt.value.trim();
     $('clear').disabled = !ready || !chatOpen() || busy || (!records.length&&!attached&&!prompt.value);
-    picker.disabled=!ready||!chatOpen()||busy||sendPending!==null;
-    $('attachFiles').disabled=$('prepareFileEdits').disabled=picker.disabled||!auth.model;
-    $('reviewFileEdits').disabled=picker.disabled||!auth.model||!fileProposal;
-    $('selectModel').disabled=picker.disabled; $('account').disabled=!ready||!chatOpen()||busy;
-    if(ready) picker.title=threadName+' · '+(picker.disabled?'Wait for the request or press Stop before switching.':'Manage chats and threads');
+    const blocked=!ready||!chatOpen()||busy||sendPending!==null;
+    picker.disabled=blocked||!privateChat();
+    $('attachFiles').disabled=$('prepareFileEdits').disabled=blocked||!auth.model;
+    $('reviewFileEdits').disabled=blocked||!auth.model||!fileProposal;
+    $('selectModel').disabled=blocked; $('account').disabled=!ready||auth.status!=='signedIn'||busy;
+    picker.title=privateChat()?threadName+' · '+(picker.disabled?'Wait for the request or press Stop before switching.':'Manage chats and threads'):'';
     threadHistoryControls();
   }
   function controls() {
@@ -279,33 +284,47 @@
     clearTimeout(acknowledgementTimer); acknowledgementTimer=0; sendPending=null;
   }
   function onState(data) {
-    if(!Number.isSafeInteger(data.threadId)||data.threadId<0) return;
+    // Require a canonical presentation and a monotone epoch even on sign-out.
+    // An old full snapshot must not repaint history after a newer lock.
+    const epoch=data.historyEpoch, viewId=data.historyViewId;
+    if(!Number.isSafeInteger(epoch)||epoch<0||!validUuid(viewId)||viewId!==viewId.toLowerCase()||
+       epoch<historyEpoch||(epoch===historyEpoch&&viewId!==historyViewId)||(epoch>historyEpoch&&viewId===historyViewId))return;
+    const scopeChanged=ready&&epoch!==historyEpoch, wasOpen=chatOpen(), previousMode=historyMode;
     const previousAuth=auth, before=auth.status, focused=document.activeElement, focusWasInAuth=$('authGate').contains(focused);
     const focusWasInChat=[$('headerActions'),$('sessionTools'),$('threadTools'),$('dock'),thread].some(region=>region.contains(focused));
     auth=authState(data.auth);
-    const connected=chatOpen(), sessionEnded=seenSession&&auth.status==='signedOut';
-    // The first signed-in snapshot may contain a reference explicitly approved
-    // in the editor's native chooser before this webview was opened.
-    const sameFileScope=connected&&(!ready||(before===auth.status&&previousAuth.label===auth.label&&previousAuth.model===auth.model));
-    if(sessionEnded){seenSession=false;readingLocal=false;}
-    if(connected)seenSession=true;
-    const threadChanged=ready&&data.threadId!==threadId, reset=threadChanged||sessionEnded||data.draftCleared===true;
-    const previousName=threadName;
-    const promptWasFocused=threadChanged&&document.activeElement===prompt;
-    if(threadChanged) {
-      // Even identical text in two threads must not share the previous DOM,
-      // selection or pending request; never flush the previous draft here.
-      if(promptWasFocused) prompt.blur();
+    const suppliedThread=Number.isSafeInteger(data.threadId)&&data.threadId>=0;
+    const usableMode=auth.status==='signedIn'&&suppliedThread&&
+      (data.historyMode==='private'||(data.historyMode==='sessionOnly'&&data.threadId===0))?data.historyMode:'locked';
+    if(scopeChanged)retiredHistoryView=false;
+    if(!scopeChanged&&wasOpen&&usableMode!==previousMode)retiredHistoryView=true;
+    historyEpoch=epoch;historyViewId=viewId;historyMode=retiredHistoryView?'locked':usableMode;
+    // If the host closes a presentation without rotating it, a replay in that
+    // scope cannot re-open the chat or reintroduce signed-in identity metadata.
+    if(retiredHistoryView&&auth.status==='signedIn')auth={...auth,label:'',plan:'',model:'',detail:''};
+    const connected=chatOpen(), nextThread=privateChat()?data.threadId:0;
+    const sameFileScope=connected&&!scopeChanged&&(!ready||(before===auth.status&&previousAuth.label===auth.label&&previousAuth.model===auth.model));
+    const threadChanged=ready&&connected&&wasOpen&&nextThread!==threadId;
+    const reset=!connected||scopeChanged||threadChanged||data.draftCleared===true;
+    const previousName=scopeChanged?'':threadName, promptWasFocused=reset&&focused===prompt;
+    if(reset) {
+      // Do not flush old text. Wipe actual nodes/JS values, not just visibility.
+      if(promptWasFocused)prompt.blur();
       messages.replaceChildren();records=[];lastAssistant='';composition=false;
+      clearTimeout(draftTimer);draftTimer=0;syncedDraft='';locallyEdited=false;
+      if(scopeChanged||threadChanged||(wasOpen&&!connected)||data.draftCleared===true)resetComposer();
+      else prompt.value='';
+      sentAtCount=0;forceBottom=false;endPending();
     }
-    threadId=data.threadId;
-    threadName=threadId ? (clip(safeText(data.threadName,320),256).text.replace(/\s+/gu,' ').trim()||'Untitled thread') : 'Workspace chat';
+    threadId=nextThread;
+    threadName=!connected?'':historyMode==='sessionOnly'?'Temporary chat':threadId ?
+      (clip(safeText(data.threadName,320),256).text.replace(/\s+/gu,' ').trim()||'Untitled thread'):'Workspace chat';
     const labelText=(threadId?'Local thread: ':'')+threadName;
-    setText($('threadKind'),threadId?'LOCAL THREAD':'CHAT');
+    setText($('threadKind'),privateChat()?(threadId?'LOCAL THREAD':'CHAT'):'');
     setText($('threadName'),threadName);
-    picker.setAttribute('aria-label',labelText+'. Manage chats and threads');
-    thread.setAttribute('aria-label','Conversation: '+labelText);
-    const stick = threadChanged || forceBottom || closeToBottom();
+    picker.setAttribute('aria-label',privateChat()?labelText+'. Manage chats and threads':'Manage chats and threads');
+    thread.setAttribute('aria-label',connected?'Conversation: '+labelText:'Conversation');
+    const stick = reset || forceBottom || closeToBottom();
     const nextBusy = connected&&!reset&&data.busy === true, wasBusy=busy;
     const nextId = nextBusy && typeof data.streamId==='string' && data.streamId.length<=128 ? data.streamId : '';
     const streamChanged = streamId!==nextId;
@@ -314,21 +333,20 @@
     const hasPartial=nextBusy&&typeof data.partial==='string'&&data.partial.length>0;
     // Reserve capacity on the opening snapshot, before the first lightweight
     // partial arrives, so token updates never have to rebuild or trim history.
-    const window = windowOf(data.entries, streamId || hasPartial ? LIMIT.reply : 0);
+    const window = connected ? windowOf(data.entries, streamId || hasPartial ? LIMIT.reply : 0) : {items:[],hidden:0};
     const latest = window.items.at(-1);
     const assistant = latest && latest.role==='assistant' ? latest.text : '';
     const original = sendPending;
     const lastUser = window.items.findLast ? window.items.findLast(x=>x.role==='user') : window.items.slice().reverse().find(x=>x.role==='user');
-    const omitted=Math.max(0,Number.isSafeInteger(data.omitted)?data.omitted:0);
-    logicalCount=omitted+(Array.isArray(data.entries)?data.entries.length:0);
-    const error = safeText(data.error);
+    const omitted=connected?Math.max(0,Number.isSafeInteger(data.omitted)?data.omitted:0):0;
+    logicalCount=omitted+(connected&&Array.isArray(data.entries)?data.entries.length:0);
+    const error=connected&&!scopeChanged?safeText(data.error):'';
+    const notice=connected&&!scopeChanged?safeText(data.notice):'';
     if (connected && !reset && !ready && !locallyEdited && typeof data.draft==='string') {
       const saved=clip(data.draft,LIMIT.input);
       if(!saved.cut){prompt.value=saved.text;syncedDraft=saved.text;}
     }
-    if (reset) {
-      clearTimeout(draftTimer);draftTimer=0;syncedDraft='';locallyEdited=false;prompt.value='';endPending();
-    } else if (original!==null && logicalCount>sentAtCount && lastUser && lastUser.text===original.trim()) {
+    if (!reset&&original!==null && logicalCount>sentAtCount && lastUser && lastUser.text===original.trim()) {
       // Busy can be sent before the key, model or selection is validated. Only a
       // new matching user turn counts. A newer draft always wins the race.
       endPending();
@@ -361,32 +379,35 @@
         prompt.value=recovered.text;locallyEdited=true;flushDraft(true);
       }
     }
-    setShownText($('notice'),safeText(data.notice));
+    setShownText($('notice'),notice);
     $('cancel').disabled=false;
-    hasLocalHistory=window.items.length>0; historyBusy=data.historyBusy===true;
+    hasLocalHistory=privateChat()&&window.items.length>0; historyBusy=privateChat()&&!scopeChanged&&data.historyBusy===true;
     const authTitle=renderAuth();
     stream(hasPartial ? data.partial : ''); controls();
-    if(before!==auth.status && (focusWasInAuth||(!connected&&before==='signedIn'&&focusWasInChat))) {
+    if((before!==auth.status||previousMode!==historyMode||scopeChanged) && (focusWasInAuth||(!connected&&wasOpen&&focusWasInChat))) {
       if(connected) (auth.model?prompt:$('selectModel')).focus();
       else if(auth.status==='signingIn') $('cancelSignIn').focus();
       else if(auth.status==='signedOut') $('signIn').focus();
+      else if(auth.status==='signedIn') $('account').focus();
       else $('authGate').focus();
-    } else if(promptWasFocused&&!picker.disabled) picker.focus();
-    if (stick) thread.scrollTop=thread.scrollHeight;
+    } else if(promptWasFocused&&connected) (picker.disabled?prompt:picker).focus();
+    if (stick) thread.scrollTop=records.length||nextBusy?thread.scrollHeight:0;
     forceBottom=false;
-    if (before!==auth.status) status(connected?'Signed in to SleepyAI.':authTitle+'.');
+    if (before!==auth.status || previousMode!==historyMode || scopeChanged) {
+      status(connected?(historyMode==='sessionOnly'?'Temporary chat is ready.':'Private chat is ready.'):authTitle+'.');
+    }
     else if (!connected || error) status('');
     else if (threadChanged) status('Opened '+labelText+'.');
     else if (previousName && previousName!==threadName) status('Renamed local thread to '+threadName+'.');
     else if (busy && (!wasBusy||streamChanged)) status('Request in progress.');
     else if (assistant && (assistant!==lastAssistant || wasBusy)) status('SleepyCode reply available.');
     else if (wasBusy&&!busy) status('Request finished.');
-    else if (data.notice) status(safeText(data.notice));
+    else if (notice) status(notice);
     lastAssistant=assistant;
   }
   function captureDraft(data) {
     const nonce=data.nonce;
-    if(!ready||!chatOpen()||document.visibilityState!=='visible'||data.threadId!==threadId||
+    if(!ready||!chatOpen()||!currentPresentation(data)||document.visibilityState!=='visible'||data.threadId!==threadId||
        !validUuid(nonce))return;
     // A native palette switch can arrive before the edit debounce. Answer only
     // this host challenge; never flush, truncate, persist or send the user's input.
@@ -397,7 +418,7 @@
     const data=e.data;
     if(data?.type==='state') onState(data);
     else if(data?.type==='captureDraft') captureDraft(data);
-    else if(data?.type==='partial' && busy && streamId && data.streamId===streamId && typeof data.partial==='string') stream(data.partial);
+    else if(data?.type==='partial' && chatOpen() && currentPresentation(data) && busy && streamId && data.streamId===streamId && typeof data.partial==='string') stream(data.partial);
   });
   $('composer').addEventListener('submit',event=>{
     event.preventDefault(); checkInput(); if ($('send').disabled) return;
@@ -412,32 +433,33 @@
     if(fileAttachment)send.fileId=fileAttachment.id;
     tellThread('send',send);
   });
-  prompt.addEventListener('input',edited);
-  prompt.addEventListener('compositionstart',()=>{composition=true;});
-  prompt.addEventListener('compositionend',()=>{composition=false;});
-  prompt.addEventListener('keydown',e=>{
-    if (e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.isComposing&&!composition&&e.keyCode!==229) {
-      e.preventDefault(); if(!e.repeat&&!busy) $('composer').requestSubmit();
-    }
-  });
+  function bindComposer(control) {
+    control.addEventListener('input',()=>{if(prompt===control)edited();});
+    control.addEventListener('compositionstart',()=>{if(prompt===control)composition=true;});
+    control.addEventListener('compositionend',()=>{if(prompt===control)composition=false;});
+    control.addEventListener('keydown',e=>{
+      if(prompt===control&&e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.isComposing&&!composition&&e.keyCode!==229) {
+        e.preventDefault(); if(!e.repeat&&!busy) $('composer').requestSubmit();
+      }
+    });
+  }
+  function resetComposer() {
+    // A new node also discards the old native undo stack/IME composition.
+    const old=prompt, next=old.cloneNode(false);
+    next.defaultValue='';next.value='';old.value='';
+    prompt=next;old.replaceWith(next);bindComposer(next);
+  }
+  bindComposer(prompt);
   $('cancel').addEventListener('click',()=>{if(busy){$('cancel').disabled=true;tellThread('cancel');}});
   $('signIn').addEventListener('click',()=>{if(ready&&auth.status==='signedOut')tell('signIn');});
   $('cancelSignIn').addEventListener('click',()=>{if(auth.status==='signingIn')tell('cancelSignIn');});
   $('reopenSignIn').addEventListener('click',()=>{if(auth.canReopen)tell('reopenSignIn');});
   $('selectModel').addEventListener('click',()=>{if(!$('selectModel').disabled)tell('selectModel');});
   $('account').addEventListener('click',()=>{if(!$('account').disabled)tell('account');});
-  $('openLocal').addEventListener('click',()=>{
-    if(!localAvailable())return;
-    readingLocal=true;renderAuth();$('localBack').focus();
-  });
-  $('localBack').addEventListener('click',()=>{
-    readingLocal=false;renderAuth();
-    if(!$('openLocal').hidden)$('openLocal').focus();
-  });
-  picker.addEventListener('click',()=>{if(!picker.disabled){flushDraft();tell('threads');}});
+  picker.addEventListener('click',()=>{if(privateChat()&&!picker.disabled){flushDraft();tellThread('threads');}});
   historyButton.addEventListener('click',()=>{
     // The native chooser owns searches, results, export and destination approval.
-    // Only the current visible local thread ID crosses this view boundary.
+    // Only the current visible local thread ID and presentation cross this boundary.
     if(canOpenHistory()&&!historyButton.disabled)tellThread('threadHistory');
   });
   $('attach').addEventListener('click',()=>{if(ready&&chatOpen()&&!busy)tellThread('attachSelection');});

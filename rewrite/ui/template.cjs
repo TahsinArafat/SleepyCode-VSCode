@@ -39,15 +39,14 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
       </div>
       <p id="authBrowser" class="auth-browser">Your browser opens so you can sign in securely on SleepyAI.</p>
       <p id="authDetail" class="feedback info" role="status" hidden></p>
-      <button id="openLocal" class="local-option" type="button" hidden>Read this local conversation</button>
     </div>
   </main>
   <div id="sessionTools" class="session-tools" hidden>
     <div class="identity"><span class="identity-dot" aria-hidden="true"></span><span id="accountLabel" class="account-label" dir="auto"></span><span id="plan" class="plan" hidden></span></div>
     <button id="selectModel" class="model-button" type="button"><span id="modelLabel" dir="auto">Choose model</span><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 8 4 4 4-4"/></svg></button>
   </div>
+  <p id="historyModeNote" class="history-mode-note" hidden>This chat is temporary. For private saved threads, sign out then sign in again.</p>
   <div id="threadTools" class="thread-tools" hidden>
-    <div id="localBar" class="local-bar" hidden><div><strong id="localName"></strong><small>Local history · Read only</small></div><button id="localBack" class="secondary" type="button">Back to sign-in</button></div>
     <button id="threads" class="thread-picker" type="button" aria-label="Chat context loading" disabled>
       <span id="threadKind" class="thread-kind" aria-hidden="true">CHAT</span>
       <span id="threadName" class="thread-name" dir="auto">Loading chat…</span>
