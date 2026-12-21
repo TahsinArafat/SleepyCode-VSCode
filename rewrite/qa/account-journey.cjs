@@ -179,6 +179,7 @@ function makeView() {
   };
   return {
     target, frames, outbound, get,
+    maybe: id => elements.get(id),
     state: () => frames.findLast(f => f.type === 'state'),
     click(id) {
       const el = get(id); assert(!el.disabled && !el.hidden, '#' + id + ' is usable'); el.focus(); el.fire('click');
@@ -221,8 +222,41 @@ function makeView() {
 }
 
 const resource = p => ({scheme:'file',fsPath:p,path:p,toString:() => p});
+function presentation(state,mode) {
+  assert.equal(state.historyMode,mode);
+  assert.match(state.historyViewId,/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  assert(Number.isSafeInteger(state.historyEpoch) && state.historyEpoch >= 0);
+  return {historyViewId:state.historyViewId,historyEpoch:state.historyEpoch};
+}
+function savedFixtureVault(f) {
+  assert.equal(f.secrets.size,1);
+  const record = JSON.parse([...f.secrets.values()][0]);
+  assert.equal(record.v,2);
+  assert.match(record.vaultId,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  return record.vaultId;
+}
+// The fixture owns this temp tree. Inspect nested plain-file outputs as well as
+// the top level now that private history is stored below a scope directory.
+async function plaintextOutputs(folder, depth = 0) {
+  assert(depth <= 6, 'fixture storage tree should be small');
+  const written = [];
+  const entries = await fs.readdir(folder,{withFileTypes:true});
+  assert(entries.length <= 24, 'one synthetic conversation cannot create an unbounded number of files');
+  for (const entry of entries) {
+    const location = path.join(folder,entry.name);
+    if (entry.isDirectory()) written.push(...await plaintextOutputs(location,depth+1));
+    else if (entry.isFile()) {
+      const stat = await fs.lstat(location);
+      assert(stat.isFile() && stat.size <= 128 * 1024, 'small synthetic plain-file output expected');
+      written.push(await fs.readFile(location,'utf8'));
+    } else assert.fail('fixture did not create a link or special file');
+  }
+  return written;
+}
 async function withFixture(run) {
-  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'sleepy-account-qa-'));
+  const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sleepy-account-qa-')));
+  const storageFolder = path.join(folder,'workspaceStorage'), workspaceFolder = path.join(folder,'workspace');
+  await Promise.all([fs.mkdir(storageFolder,{mode:0o700}),fs.mkdir(workspaceFolder,{mode:0o700})]);
   const profile = new Map(), workspace = new Map(), secrets = new Map(), secretEvents = new Set();
   const globalWrites = [], workspaceWrites = [], vault = [], prompts = [], http = [], opens = [], provider = [], children = [];
   const controllers = [], views = [], clock = fixtureClock();
@@ -257,11 +291,7 @@ async function withFixture(run) {
       }
     },
     async cleanSurfaces() {
-      const written = [];
-      for (const name of await fs.readdir(folder)) {
-        const location = path.join(folder,name), stat = await fs.stat(location);
-        if (stat.isFile()) written.push(await fs.readFile(location,'utf8'));
-      }
+      const written = await plaintextOutputs(folder);
       const surfaces = {
         publicAndStored:JSON.stringify({frames:views.flatMap(v => v.frames), checkpoint:[...profile,...workspace],
           globalWrites,workspaceWrites, prompts, written, opens, ui:views.map(v => v.target.webview.html)}),
@@ -288,7 +318,7 @@ async function withFixture(run) {
     setKeysForSync(keys) {assert.deepEqual(keys, [], 'Account records must not sync across profiles.');}
   });
   const context = {
-    extensionPath:root, extensionUri:resource(root), storageUri:resource(folder),
+    extensionPath:root, extensionUri:resource(root), storageUri:resource(storageFolder),
     globalState:memento(profile,globalWrites), workspaceState:memento(workspace,workspaceWrites),
     secrets:{
       async get(k) {vault.push(['get',k]); return secrets.get(k);},
@@ -297,7 +327,7 @@ async function withFixture(run) {
       onDidChange(fn) {secretEvents.add(fn); return {dispose(){secretEvents.delete(fn);}};}
     }
   };
-  const syntheticDocument = {uri:resource('/qa-workspace/editor.ts'),version:1,isClosed:false,getText:() => SELECTION,offsetAt:p => p.character};
+  const syntheticDocument = {uri:resource(path.join(workspaceFolder,'editor.ts')),version:1,isClosed:false,getText:() => SELECTION,offsetAt:p => p.character};
   const sdk = f.sdk = {
     Range:class {constructor(start,end) {this.start = start; this.end = end;}},
     Uri:{
@@ -305,8 +335,9 @@ async function withFixture(run) {
       joinPath:(u,...parts) => resource(path.join(u.fsPath,...parts))
     },
     env:{async openExternal(uri) {opens.push(uri.toString()); return true;}},
-    workspace:{isTrusted:true,getConfiguration:()=>({get:(_k,defaultValue) => defaultValue}),
-      getWorkspaceFolder:u => u === syntheticDocument.uri ? {uri:resource('/qa-workspace')} : undefined},
+    workspace:{isTrusted:true,workspaceFolders:[{uri:resource(workspaceFolder)}],
+      getConfiguration:()=>({get:(_k,defaultValue) => defaultValue}),
+      getWorkspaceFolder:u => u === syntheticDocument.uri ? {uri:resource(workspaceFolder)} : undefined},
     window:{
       activeTextEditor:{document:syntheticDocument,selection:{isEmpty:false,start:{line:0,character:0},end:{line:0,character:SELECTION.length}}},
       async showQuickPick(items, opts) { items = await items; prompts.push({items,opts}); return f.chooser(items,opts); },
@@ -363,7 +394,7 @@ async function withFixture(run) {
     for (const view of views) view.close();
     for (const c of controllers) c.dispose();
     for (const child of children) child.close();
-    await Promise.all(controllers.map(c => c.store.running?.catch(() => {})));
+    await Promise.all(controllers.map(c => c.store?.running?.catch(() => {})));
     await fs.rm(folder,{force:true,recursive:true});
   }
 }
@@ -386,8 +417,11 @@ test('pristine editor stays idle and does not offer account-free chat', async ()
     assert.deepEqual(f.children,[]);
     // Even if a stale renderer attempts Send, no account process or provider
     // may start. This is a local guard check, not a live request.
-    view.act({type:'send',threadId:0,text:PROMPT});
-    await until(() => /sign in/i.test(view.state()?.error||''), 'host rejects signed-out Send');
+    const locked = presentation(view.state(),'locked');
+    view.act({type:'send',threadId:0,text:PROMPT,...locked});
+    await wait(25);
+    assert.equal(view.state()?.auth?.status,'signedOut','host rejects even a current-looking signed-out Send');
+    assert.deepEqual(view.state().entries??[],[]);
     assert.deepEqual(f.vault,[]);
     assert.deepEqual(f.http,[]);
     assert.deepEqual(f.provider,[]);
@@ -463,13 +497,16 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     approved = true;
     await f.nextPoll();
     await f.waitStatus(view,'signedIn');
+    await until(() => view.state().historyMode==='private','fresh sign-in opens isolated history');
+    const signedInPresentation = presentation(view.state(),'private');
     assert.equal(view.get('userCode').textContent,'');
     assert.equal(view.get('authGate').hidden,true);
     assert.equal(view.get('dock').hidden,false);
     assert.equal(view.get('accountLabel').textContent,tokens.label);
     assert.equal(view.get('plan').textContent,tokens.plan);
     assert.equal(view.get('send').disabled,true);
-    assert.equal(f.secrets.size,1);
+    const vaultId = savedFixtureVault(f);
+    assert.notEqual(signedInPresentation.historyViewId,vaultId,'the webview authority is not the storage ID');
     const issued = JSON.stringify([...f.secrets.values()]);
     assert(issued.includes(REFRESH),'only SecretStorage may handle the refresh bearer');
     assert.deepEqual(f.provider,[]);
@@ -486,25 +523,57 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     assert.deepEqual(f.provider,[]);
     assert.deepEqual(f.children,[]);
 
+    const sendFromView = (mode='private') => {
+      const scope = presentation(view.state(),mode);
+      view.click('send');
+      const action = view.outbound.at(-1);
+      assert.equal(action?.type,'send');
+      assert.equal(action.threadId,0);
+      assert.equal(action.historyViewId,scope.historyViewId);
+      assert.equal(action.historyEpoch,scope.historyEpoch);
+    };
     // Draft preparation and an explicit send in an untrusted workspace are
     // not permission to start model inference or to read a provider bearer.
     view.click('attach');
     await until(() => view.get('contextLabel').textContent.includes('editor.ts'),'view attachment label, not source');
     assert.deepEqual(f.provider,[]);
     view.enter(PROMPT);
+    const trusted = presentation(view.state(),'private');
     f.sdk.workspace.isTrusted = false;
     const secretsBefore = f.vault.length, accountBefore = f.http.length;
-    view.click('send');
-    await until(() => /trust this workspace/i.test(view.state().error||''),'untrusted Send refused');
+    sendFromView(); // The queued action still bears the now-stale trusted view.
+    await wait(25);
     assert.equal(f.vault.length,secretsBefore);
     assert.equal(f.http.length,accountBefore);
     assert.deepEqual(f.provider,[]);
     assert.deepEqual(f.children,[]);
-    assert.equal(view.get('prompt').value,PROMPT,'blocked Send keeps the draft');
+    await controller.ready(); // Simulate the workbench requesting fresh presentation.
+    await until(() => view.state().historyMode==='sessionOnly','trust change removes private history');
+    const temporary = presentation(view.state(),'sessionOnly');
+    assert.notEqual(temporary.historyViewId,trusted.historyViewId);
+    assert.equal(view.get('prompt').value,'','the old private draft must not cross the trust boundary');
+    assert.equal(view.get('contextLabel').textContent,'','the old selected source must also be detached');
+
+    // Even an action with the current temporary presentation cannot send
+    // without workspace trust. The newly typed draft remains in this view.
+    view.enter(PROMPT);
+    sendFromView('sessionOnly');
+    await until(() => /trust this workspace/i.test(view.state().error||''),'untrusted current Send refused');
+    assert.equal(f.vault.length,secretsBefore);
+    assert.equal(f.http.length,accountBefore);
+    assert.deepEqual(f.provider,[]);
+    assert.deepEqual(f.children,[]);
+    assert.equal(view.get('prompt').value,PROMPT,'blocked Send keeps the current draft');
 
     f.sdk.workspace.isTrusted = true;
+    await controller.ready();
+    await until(() => view.state().historyMode==='private','trust restores the same scoped history');
+    assert.equal(view.get('prompt').value,'','temporary text must not appear in the reopened private scope');
+    view.click('attach');
+    await until(() => view.get('contextLabel').textContent.includes('editor.ts'),'explicitly reattach selection');
+    view.enter(PROMPT);
     entitled = false;
-    view.click('send'); await until(() => /model is no longer available/i.test(view.state().error||''),'revalidate entitlement immediately before sending');
+    sendFromView(); await until(() => /model is no longer available/i.test(view.state().error||''),'revalidate entitlement immediately before sending');
     assert.deepEqual(f.provider,[]);
     assert.deepEqual(f.children,[]);
     assert.equal(view.get('prompt').value,PROMPT,'no automatic fallback or resend');
@@ -512,9 +581,9 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     entitled = true;
     assert.deepEqual(f.provider,[],'entitlement recovery does not replay a stale Send');
     view.click('selectModel'); await until(() => view.state().auth.model === MODEL_B && !view.get('send').disabled,'explicit model reselection');
-    view.click('send');
+    sendFromView();
     await until(() => view.state().entries?.at(-1)?.text === REPLY && !view.state().busy,'first chat reply',6000);
-    await controller.store.running;
+    await controller.store?.running;
     assert.equal(view.get('messages').textContent.includes(REPLY),true);
     assert.equal(f.provider.length,1);
     assert.equal(f.children.length,1);
@@ -524,8 +593,9 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     assert.equal(sent.model,MODEL_B);
     assert(sent.messages.at(-1).content.startsWith(PROMPT));
     assert(sent.messages.at(-1).content.includes(SELECTION));
-    assert.equal(view.outbound.filter(x => x.type === 'send').length,3);
+    assert.equal(view.outbound.filter(x => x.type === 'send').length,4);
     assert(!view.outbound.some(x => Object.hasOwn(x,'api_key')));
+    const priorPresentation = presentation(view.state(),'private');
     view.close(); controller.dispose();
 
     // Same isolated profile after a new controller, not a real editor restart.
@@ -533,6 +603,10 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     const before = f.http.length;
     const {view:reopened} = await f.start();
     await f.waitStatus(reopened,'signedIn');
+    await until(() => reopened.state().historyMode==='private' && reopened.state().entries?.at(-1)?.text===REPLY,
+      'same saved sign-in restores the scoped transcript');
+    const resumed = presentation(reopened.state(),'private');
+    assert.notEqual(resumed.historyViewId,priorPresentation.historyViewId,'a new view must reject previous view actions');
     assert.equal(reopened.state().auth.model,MODEL_B);
     assert.equal(reopened.state().entries.at(-1).text,REPLY);
     assert.equal(f.provider.length,1);
@@ -549,30 +623,57 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     assert.equal(reopened.get('plan').textContent,tokens.plan);
     assert.equal(reopened.state().auth.model,MODEL_B);
     assert.equal(f.provider.length,1);
+    assert.equal(savedFixtureVault(f),vaultId,'token renewal does not create a new local vault');
+    await until(() => reopened.state().historyMode==='private' && reopened.state().entries?.at(-1)?.text===REPLY,
+      'token renewal retains the same scoped conversation');
+    const activeAfterRefresh = presentation(reopened.state(),'private');
 
     f.chooser = items => {
       const signOut = items.find(x => matches(x,'Sign out') || matches(x,'Sign out of SleepyAI') ||
         /sign out/i.test(typeof x === 'string' ? x : x.label||''));
       assert(signOut,'account menu has explicit sign-out control'); return signOut;
     };
-    f.confirmation = args => args.find(x => typeof x === 'string' && /^sign out$/i.test(x));
+    f.confirmation = args => {
+      assert.equal(args[0],'Sign out of SleepyCode?');
+      assert.equal(args[1].modal,true);
+      assert.match(args[1].detail,/export any private named threads/i);
+      return args.find(x => x === 'Sign out of this extension');
+    };
+    const priorFrames = reopened.frames.length;
     reopened.click('account'); await f.waitStatus(reopened,'signedOut');
     assert.equal(reopened.get('authGate').hidden,false);
     assert.equal(reopened.get('dock').hidden,true);
-    assert.equal(reopened.get('openLocal').hidden,false);
-    reopened.click('openLocal');
-    assert.equal(reopened.get('thread').hidden,false);
-    assert.equal(reopened.get('dock').hidden,true);
-    assert.equal(reopened.get('messages').textContent.includes(REPLY),true);
+    assert.notEqual(reopened.maybe('openLocal')?.hidden,false,'signed-out view cannot open another sign-in’s transcript');
+    assert.equal(reopened.get('thread').hidden,true);
+    assert.equal(reopened.get('messages').textContent.includes(REPLY),false,'sign-out removes the reply from the DOM, not only visual display');
+    assert.deepEqual(reopened.state().entries??[],[]);
+    const locked = presentation(reopened.state(),'locked');
+    assert.notEqual(locked.historyViewId,activeAfterRefresh.historyViewId,'sign-out invalidates the old view authority');
+    assert(locked.historyEpoch>activeAfterRefresh.historyEpoch);
+    const lock = reopened.frames.findIndex((frame,i) => i>=priorFrames && frame.type==='state' && frame.auth?.status==='signedOut');
+    assert(lock>=priorFrames,'a signed-out state was posted for this sign-out');
+    assert(!JSON.stringify(reopened.frames.slice(lock)).includes(REPLY),'no old reply is sent after the history lock');
     assert.equal(f.secrets.size,0);
     assert.equal(f.provider.length,1);
     assert.equal(f.opens.length,1);
+    const afterVault = f.vault.length, afterAccount = f.http.length;
+    reopened.act({type:'send',threadId:0,text:PROMPT,...activeAfterRefresh});
+    await wait(25);
+    assert.equal(f.vault.length,afterVault,'a stale view Send cannot access credentials');
+    assert.equal(f.http.length,afterAccount);
+    assert.equal(f.provider.length,1,'a stale view Send cannot replay a request');
+    assert.deepEqual(reopened.state().entries??[],[]);
+    assert(!JSON.stringify({frames:[...view.frames,...reopened.frames],outbound:[...view.outbound,...reopened.outbound],providers:f.provider.map(p=>p.payload)})
+      .includes(vaultId),'the vault ID stays outside the renderer and model');
     await f.cleanSurfaces();
 
     const after = f.http.length;
     const {view:afterSignOut} = await f.start();
     await f.waitStatus(afterSignOut,'signedOut');
     assert.equal(f.http.length,after);
-    assert.equal(afterSignOut.state().entries.at(-1).text,REPLY);
+    assert.deepEqual(afterSignOut.state().entries??[],[]);
+    assert.equal(afterSignOut.get('messages').textContent.includes(REPLY),false);
+    assert.notEqual(afterSignOut.maybe('openLocal')?.hidden,false);
+    assert(!JSON.stringify(afterSignOut.frames).includes(REPLY),'restart without a saved sign-in does not replay history');
   });
 });
