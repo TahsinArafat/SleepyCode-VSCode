@@ -26,6 +26,10 @@ def main():
         label=json.loads(z.read('extension/rewrite/bin/platform.json'))['target']
         assert ident.attrib['TargetPlatform']==label and ident.attrib['Version']==p['version']
         assert p['contributes']['views']['sleepycoderust'][0]['id']=='sleepycoderust.chat'
+        assert {'extension/rewrite/host/account.cjs','extension/rewrite/host/threads.cjs','extension/rewrite/qa/ACCOUNT-JOURNEY.md'} <= set(ns)
+        cmd={x['command']:x['title'] for x in p['contributes']['commands']}
+        assert 'API Key' not in cmd['sleepycoderust.signIn'] and 'Sign in with SleepyAI' in cmd['sleepycoderust.signIn']
+        assert {'sleepycoderust.signOut','sleepycoderust.selectModel'} <= cmd.keys()
         exe='sleepycore.exe' if label.startswith('win32') else 'sleepycore';binary='extension/rewrite/bin/'+label+'/'+exe
         entry=z.getinfo(binary);assert entry.external_attr>>16 & stat.S_IXUSR
         assert not any(str(Path.home()).encode() in z.read(name) for name in ns)

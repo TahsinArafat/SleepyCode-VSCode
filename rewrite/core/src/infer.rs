@@ -81,7 +81,7 @@ fn read_input<R: BufRead>(r: R) -> Result<Input, &'static str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
     {
-        return Err("Check the SleepyAI API key in extension settings.");
+        return Err("Reconnect your SleepyAI account.");
     }
     if input.model.is_empty()
         || input.model.len() > 256

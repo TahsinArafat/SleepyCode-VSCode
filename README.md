@@ -6,8 +6,8 @@ Open your editor without bringing an entire chat history, index, MCP connection,
 
 1. Pick the VSIX for **the computer running the extension host**. On a local Apple Silicon Mac this is `sleepycode-rust-preview-0.13.0-darwin-arm64.vsix`. A Mac VSIX is **not** a Linux or Windows build. Remote SSH/WSL sessions need their own host-native artifact; remote clients have not been qualified.
 2. Use a separate empty VS Code profile for the first test. Run **Extensions: Install from VSIX…** there and choose the file. Or use the disposable-profile command below. The preview ID, `TahsinArafat.sleepycode-rust-preview`, and its commands/views are separate from the original.
-3. Open **SleepyCode Rust Preview** in the Activity Bar, or run **SleepyCode Rust: Open Chat**. Opening the empty sidebar does not start the Rust process, read a model credential, index files, call a provider, or open the old profile. It reads only its own small saved conversation when one exists.
-4. To use the online coding assistant, run **SleepyCode Rust: Configure Model and API Key**, then choose **Set model and API key**. Enter the exact model ID from your SleepyAI catalog and an API key. The key goes into VS Code SecretStorage; this preview deliberately does not reuse CLI gateway files, device login tokens or a normal profile. Trust the workspace and press **Send** to make a real, potentially billable request. No key is required to open the interface.
+3. Open **SleepyCode Rust Preview** in the Activity Bar, or run **SleepyCode Rust: Open Chat**. A first-time profile opens on a welcome screen. With no remembered account it reads no credential, starts no native process, indexes no files and contacts no service. A returning profile can restore its own account and bounded local conversation.
+4. Choose **Sign in with SleepyAI**. The extension opens the official SleepyAI site in your browser. Check the short code against the sidebar, sign in there, and approve the device **only if the code matches**. Never paste a password, session token or API key into the sidebar. After approval, choose a chat model from **your account’s list**. If the list is empty, the extension does not substitute a public model. You can read local history while signed out; a real **Send** requires a trusted workspace and can use your account’s quota.
 5. For a code change, highlight a small piece of a workspace file, choose **SleepyCode Rust: Attach Selected Code**, and request its replacement as one fenced code block. The selection is not collected automatically. Choose **Review edit**, inspect the diff and confirm before anything is changed. A changed document or stale proposal cannot be applied. Normal editor Undo restores the old selection.
 
 Example isolated launch on macOS/Linux, with the path to the matching VSIX in `PACKAGE` (no normal profile changes):
@@ -19,6 +19,10 @@ code --user-data-dir "$PROFILE/data" --extensions-dir "$PROFILE/ext" --new-windo
 ```
 
 Close that test window to stop using the preview. To uninstall, remove **SleepyCode (Rust Preview)** from that profile's Extensions list. No original history is changed by removal. These are instructions; building the project does not run them.
+
+## Account and privacy
+
+The private device code is distinct from the short display code. It stays between the extension and the official token endpoint. Access and rotating refresh tokens live in this preview’s VS Code SecretStorage; the extension does not import the old CLI credentials or read a normal profile. Reopening the sidebar restores a remembered account; a temporary connection problem is not a request to sign in again. Choose **Account** to select an available chat model, retry or sign out of this extension. Local sign-out does not sign out of the website or delete local conversations. The official website applies the account’s device-slot policy when you approve a new device. The plan label reflects your last sign-in; the models permitted before a Send are checked against the current account. Workspace chat files are not separated by account. Review or clear the current thread before sending from a different account, and use a separate VS Code profile/workspace if you share a computer.
 
 ## Keep separate conversations (0.13 local milestone)
 
@@ -37,21 +41,21 @@ Named histories are separate from both 0.11.1 history and the optional 0.12 work
 
 ## Coverage and limits
 
-This is the named-conversation Rust milestone, **not the whole old feature set**. Device login, provider/model discovery, MCPs, autonomous multi-step tools, terminal/browser automation, subagents, worktrees, full legacy projections/checkpoints, broad repo indexing, and detachable tabs have not been ported. See [feature and approval matrix](rewrite/docs/PARITY-ACCEPTANCE.md), [benchmarks and their scope](rewrite/qa/RESULTS.md), and the [read-only legacy viewer](rewrite/legacy-import/README.md). Original 0.11.1 is still available in its original checkout and Git history.
+The first-party SleepyAI account path and named conversations are available here. This is **not the whole old feature set**. Alternate providers/local models, MCPs, autonomous multi-step tools, terminal/browser automation, subagents, worktrees, full legacy projections/checkpoints, broad repo indexing, and detachable tabs have not been ported. See [feature and approval matrix](rewrite/docs/PARITY-ACCEPTANCE.md), [benchmarks and their scope](rewrite/qa/RESULTS.md), and the [read-only legacy viewer](rewrite/legacy-import/README.md). The [simulated browser approval and first-chat check](rewrite/qa/ACCOUNT-JOURNEY.md) exercises the account journey without an actual login; it does not test your account, device slots or the deployed service. Original 0.11.1 is still available in its original checkout and Git history.
 
 The 10–20 GB report was not independently reproduced on a real profile. A fictional 1,024-entry history did expose a large 0.11.1 startup payload (about 6.36 MB); the Rust state is limited to a 64 KiB active window. This is a real reduction in editor traffic, **not** a promise that VS Code now consumes 64 KiB or that its peak RAM is fixed on every machine.
 
 ## Build and test without a provider
 
-Use Rust with Cargo, Node.js 22+ and Python 3.9+. Download locked crate dependencies on first build; no package-manager runtime dependencies, credentials, model access or account are needed.
+Use Rust 1.89+ with Cargo (native file locks), Node.js 22+ and Python 3.9+. Download locked crate dependencies on first build; no package-manager runtime dependencies, credentials, model access or account are needed.
 
 ```sh
 cargo test --locked --manifest-path rewrite/core/Cargo.toml
 cargo clippy --all-targets --locked --manifest-path rewrite/core/Cargo.toml -- -D warnings
 cargo build --release --locked --manifest-path rewrite/core/Cargo.toml
-node --test rewrite/host/threads-controller.test.cjs
+node --test rewrite/host/threads-controller.test.cjs rewrite/qa/account-journey.cjs
 node rewrite/qa/named-threads.cjs rewrite/core/target/release/sleepycore
-node --test rewrite/host/tests.cjs rewrite/host/archive.test.cjs rewrite/legacy-import/test.cjs
+node --test rewrite/host/tests.cjs rewrite/host/archive.test.cjs rewrite/host/account*.test.cjs rewrite/legacy-import/test.cjs
 python3 rewrite/scripts/package.py
 ```
 

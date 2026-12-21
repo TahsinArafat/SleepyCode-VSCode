@@ -91,7 +91,7 @@ impl Thread {
             && self.name == self.name.trim()
             && positive(self.first)
             && self.first % 2 == 1
-            && self.count % 2 == 0
+            && self.count.is_multiple_of(2)
             && self.count <= MAX_RECORDS
             && self.first.checked_add(self.count).is_some_and(positive)
             && self.bytes >= self.count

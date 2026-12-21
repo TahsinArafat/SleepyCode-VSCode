@@ -8,8 +8,9 @@ const {ThreadBook}=require('./threads.cjs'),real=require('./bridge.cjs');
 const bin=process.env.SLEEPYCODE_TEST_BINARY || path.resolve(__dirname,'../core/target/release/sleepycore'+(process.platform==='win32'?'.exe':''));
 function make(d,marker,book,provider){
   const sdk={workspace:{isTrusted:true,getConfiguration:()=>({get:()=>true})},window:{showWarningMessage:async()=>undefined}};
-  const c={storageUri:{fsPath:d},extensionPath:path.dirname(bin),globalState:{get:()=> 'fixture-model'},secrets:{get:async()=> 'test-only-key'},workspaceState:{get:(_k,def)=>marker.id||def,update:async(_k,v)=>{marker.id=v;}}};
-  const h=new Controller(c,sdk,{bin,threadBook:book,bridge:{...real,inference:provider}});return h;
+  const c={storageUri:{fsPath:d},extensionPath:path.dirname(bin),globalState:{get:(_key,def)=>def},secrets:{get:async()=>{throw Error('Real SecretStorage not in this fixture');}},workspaceState:{get:(_k,def)=>marker.id||def,update:async(_k,v)=>{marker.id=v;}}};
+  const account={snapshot:()=>({status:'signedIn',model:'fixture-model',method:'account'}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fake-fixture-account-token',model:'fixture-model'})};
+  const h=new Controller(c,sdk,{account,bin,threadBook:book,bridge:{...real,inference:provider}});return h;
 }
 async function withFixture(fn){
   const d=await fs.mkdtemp(path.join(os.tmpdir(),'sleepy-thread-qa-'));const marker={id:0},book=new ThreadBook(d,()=>bin),workers=[];
@@ -75,9 +76,9 @@ test('failed previous named restoration blocks implicit fallback to ordinary cha
   });
 });
 
-test('known named-thread quota exhaustion blocks a provider call and key read before billing',async()=>{
+test('known named-thread quota exhaustion blocks a provider call and account credential access before billing',async()=>{
   await withFixture(async({book,create})=>{
-    let calls=0,secrets=0;const h=create(async()=>{calls++;});h.c.secrets.get=async()=>{secrets++;return 'fake-only';};
+    let calls=0,secrets=0;const h=create(async()=>{calls++;});h.deps.account.credentials=async()=>{secrets++;throw Error('Unexpected account credential access');};
     await h.load();await h.switchThread(-1,'Limited');const oldCall=book.call.bind(book);
     book.call=async(op,field)=>{const v=await oldCall(op,field);if(op==='load')v.capacity={recordsRemaining:1,bytesRemaining:4096};return v;};
     await h.send('not sent',h.named.id);assert.equal(calls,0);assert.equal(secrets,0);assert.match(h.error,/No model request/);

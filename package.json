@@ -63,15 +63,15 @@
       },
       {
         "command": "sleepycoderust.settings",
-        "title": "SleepyCode Rust: Configure Model and API Key"
+        "title": "SleepyCode Rust: SleepyAI Account"
       },
       {
         "command": "sleepycoderust.settingsWindow",
-        "title": "SleepyCode Rust: Configure Provider"
+        "title": "SleepyCode Rust: SleepyAI Account and Model"
       },
       {
         "command": "sleepycoderust.signIn",
-        "title": "SleepyCode Rust: Set SleepyAI API Key"
+        "title": "SleepyCode Rust: Sign in with SleepyAI"
       },
       {
         "command": "sleepycoderust.clear",
@@ -100,6 +100,14 @@
       {
         "command": "sleepycoderust.threads",
         "title": "SleepyCode Rust: Conversations (Create, Switch, Rename)"
+      },
+      {
+        "command": "sleepycoderust.signOut",
+        "title": "SleepyCode Rust: Sign Out of This Extension"
+      },
+      {
+        "command": "sleepycoderust.selectModel",
+        "title": "SleepyCode Rust: Choose an Account Model"
       }
     ],
     "keybindings": [

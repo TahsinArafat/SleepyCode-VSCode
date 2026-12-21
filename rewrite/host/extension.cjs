@@ -4,12 +4,10 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const {Store,empty,validated}=require('./store.cjs');
 const API_BASE='https://www.sleepyai.org/api/v1';
-const KEY='sleepycoderust.rust.sleepyai.key.v1';
-const MODEL='sleepycoderust.rust.sleepyai.model.v1';
 const LIMIT=16*1024;
 const blockedName=/(?:^|[/\\])(?:\.[^/\\]+|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.[^/\\]+)?|[^/\\]*\.(?:pem|p12|pfx|key|jks|kdbx))(?:$|[/\\])/i;
 const validModel=m=>typeof m==='string' && /^[a-zA-Z0-9][a-zA-Z0-9._/+@:-]{0,127}$/.test(m);
-const validKey=s=>typeof s==='string' && /^[A-Za-z0-9._~+\/=\-]{4,4096}$/.test(s);
+
 function selectionOf(v){
   const ed=v.window.activeTextEditor;
   if(!v.workspace.isTrusted||!ed||ed.selection.isEmpty)return null;
@@ -117,7 +115,40 @@ class Controller {
     if(!remembered)this.notice+=' The next-start choice could not be saved.';
     this.nextPost=null;this.partialDue=null;this.post({draftCleared:true,draft:''});return true;
   }
-  async ready(){await this.load();this.post({draft:this.draft||''});}
+  account(){
+    if(this.accountInstance)return this.accountInstance;
+    if(this.deps.account)return this.accountInstance=this.deps.account;
+    const {Account}=require('./account.cjs');
+    const wire=this.deps.accountWire||((op,args,signal)=>{
+      const b=require('./bridge.cjs');return b.account(this.deps.bin||b.executable(this.c.extensionPath),op,args,signal);
+    });
+    return this.accountInstance=new Account(this.v,this.c,{wire,now:this.deps.accountNow,delay:this.deps.accountDelay,onChange:()=>{
+      if(this._disposed)return;
+      const auth=this.accountInstance?.snapshot();
+      if(this.job?.authorized && ['signedOut','unavailable'].includes(auth?.status) && !this.job.committing){
+        this.cancel('The account session changed. The request was stopped.');
+        return;
+      }
+      this.post();
+    }});
+  }
+  async ready(){
+    if(this._disposed)return;
+    // A pristine profile has no account marker: this causes no secret read, child or HTTP.
+    const a=this.account();await Promise.all([this.load(),a.ready()]);
+    if(!this._disposed)this.post({draft:this.draft||''});
+  }
+  async accountAction(action){
+    if(this._disposed)return;
+    if(this.job && !['cancelSignIn','reopenSignIn'].includes(action)){
+      this.notice='Finish or stop the current response before changing the account or model.';this.post();return;
+    }
+    const allowed={signIn:'signIn',cancelSignIn:'cancelSignIn',reopenSignIn:'reopenSignIn',selectModel:'selectModel',account:'menu',signOut:'signOut'};
+    if(!Object.hasOwn(allowed,action))return;
+    try{this.error='';await this.account()[allowed[action]]();}
+    catch{this.error='The SleepyAI account action did not finish. Open Account to try again.';}
+    this.post();
+  }
   archive(){if(!this.archiveInstance)this.archiveInstance=new (require('./archive.cjs').Archive)(this.c.storageUri?.fsPath);return this.archiveInstance;}
   archiveEnabled(){return !this.named && !!this.c.storageUri?.fsPath && this.v.workspace.getConfiguration('sleepycoderust').get('archiveHistory',false)===true;}
   appendArchive(role,text){
@@ -139,7 +170,7 @@ class Controller {
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
     this.posting=true;
-    const state={type:'state',...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
+    const state={type:'state',auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
       streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
     const view=this.view;
     Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost());
@@ -156,23 +187,6 @@ class Controller {
     // string lets a coalesced update replace its predecessor without replay queues.
     Promise.resolve(this.view.webview.postMessage({type:'partial',streamId:job.id,partial:job.partial||''}))
       .catch(()=>{}).finally(()=>this.afterPost());
-  }
-  async configure(){
-    if(this.configuring||this.job||this._disposed)return;this.configuring=true;
-    try{
-      const mode=await this.v.window.showQuickPick(['Set model and API key','Change model only','Remove saved API key'],{title:'SleepyCode · SleepyAI credentials',placeHolder:'Only the official SleepyAI gateway receives these credentials'});
-      if(!mode)return;
-      if(mode==='Remove saved API key'){await this.c.secrets.delete(KEY);this.notice='Saved API key removed.';this.post();return;}
-      const existing=this.c.globalState.get(MODEL,'');
-      const model=await this.v.window.showInputBox({title:'Model ID on SleepyAI',prompt:'Enter the exact model ID from your SleepyAI model catalog.',value:validModel(existing)?existing:'',ignoreFocusOut:true,validateInput:m=>validModel(m)?undefined:'Enter a valid model ID (maximum 128 characters).'});
-      if(!validModel(model))return;
-      if(mode==='Set model and API key'){
-        const key=await this.v.window.showInputBox({title:'SleepyAI API key',prompt:'Stored with VS Code SecretStorage; used only when you press Send.',password:true,ignoreFocusOut:true,validateInput:s=>validKey(s.trim())?undefined:'Paste just the API key (no Bearer prefix or line breaks).'});
-        if(!key||!validKey(key.trim()))return;
-        await this.c.secrets.store(KEY,key.trim());
-      }
-      await this.c.globalState.update(MODEL,model);this.error='';this.notice='Model saved: '+model;this.post();
-    }finally{this.configuring=false;}
   }
   killCore(){clearTimeout(this.idle);this.idle=null;if(this.worker){this.worker.close();this.worker=null;}}
   rest(){clearTimeout(this.idle);if(this.worker&&!this.job){this.idle=setTimeout(()=>this.killCore(),30000);this.idle.unref?.();}}
@@ -221,7 +235,7 @@ class Controller {
     }finally{this.attaching=false;}
   }
   async send(text,expectedId=this.named?.id||0){
-    if(this.job||this.configuring||this.choosing||this.clearing||this._disposed)return;
+    if(this.job||this.choosing||this.clearing||this._disposed)return;
     if(!this.v.workspace.isTrusted){this.error='Trust this workspace before sending a model request.';this.post();return;}
     if(typeof text!=='string'||!text.trim()||text.length>LIMIT||Buffer.byteLength(text)>LIMIT){this.error='Messages must be between 1 byte and 16 KiB.';this.post();return;}
     this.error='';this.notice='';this.proposal=null;
@@ -244,9 +258,19 @@ class Controller {
         }
         job.namedBefore=this.base;job.namedMeta={id:prior.id,revision:prior.revision};job.text=text;
       }
-      const model=this.c.globalState.get(MODEL,''),key=await this.c.secrets.get(KEY);
+      let credentials;
+      try{credentials=await this.account().credentials();}
+      catch(e){
+        if(!current())return;
+        const reasons={signed_out:'Sign in with SleepyAI before sending.',unauthorized:'Reconnect your SleepyAI account before sending.',no_model:'Choose a chat model from your SleepyAI account first.',model_unavailable:'This model is no longer available to your account. Choose another model.',network:'SleepyAI could not be reached. Your chat and sign-in were kept.',unavailable:'SleepyAI is unavailable. Your local conversation is still here.',storage:'VS Code could not access the saved sign-in. Open Account to retry.',changed:'Your account changed. Check the account and model before sending again.'};
+        this.error=reasons[e?.code]||'Could not use this SleepyAI account. Open Account to reconnect.';return;
+      }
       if(!current())return;
-      if(!validModel(model)||!key){this.error='Configure an API key and model before sending.';return;}
+      const {apiKey:key,model}=credentials||{},auth=this.account().snapshot();
+      if(auth?.status!=='signedIn'||auth.model!==model||!validModel(model)||typeof key!=='string'||key.length<4||key.length>8192){
+        this.error='Choose an available chat model from your signed-in SleepyAI account.';return;
+      }
+      job.authorized=true;
       if(this.selection&&!isCurrent(this.v,this.selection)){
         this.selection=null;this.error='Your selection changed. Reattach the current text before sending.';return;
       }
@@ -283,7 +307,7 @@ class Controller {
       }
       // Do not leak error bodies, prompts, endpoints or credentials from external sources.
       const message=String(e?.message||'');
-      this.error=/^(Core rejected this request \([a-z_]+\)\.|Native core stopped\.|The request |The native model transport |The provider |The native core |Invalid provider |The provider reply |The request failed\.)/.test(message)?message.slice(0,160):'SleepyCode could not complete this request. Check the platform build, model and API key.';
+      this.error=/^(Core rejected this request \([a-z_]+\)\.|Native core stopped\.|The request |The native model transport |The provider |The native core |Invalid provider |The provider reply |The request failed\.)/.test(message)?message.slice(0,160):'SleepyCode could not complete this request. Check your account, available model and platform build.';
     }finally{if(current()){this.job=null;this.rest();this.post(job.namedBefore&&!job.namedSaved?{recoverDraft:this.draft||''}:{});}}
   }
   async apply(id){
@@ -315,10 +339,10 @@ class Controller {
       const p=this.draftCheck;if(!p||p.view!==view||p.nonce!==m.nonce||p.id!==m.threadId)return;
       if(m.hasUnsent===true){p.finish(true);return;}
       if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT){this.draft=m.text;p.finish(false);}
-    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId),cancel:()=>this.cancel(),clear:()=>this.clear(),configure:()=>this.configure(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
+    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
-      if(!['ready','configure','threads'].includes(m.type)){
+      if(!['ready','signIn','cancelSignIn','reopenSignIn','selectModel','account','threads'].includes(m.type)){
         const source=m.threadId===undefined?0:m.threadId;
         if(source!==(this.named?.id||0))return;
       }
@@ -328,14 +352,15 @@ class Controller {
       for(const d of listeners)d.dispose();
     }}));
   }
-  dispose(){this._disposed=true;this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
   c.subscriptions.push(h,vscode.window.registerWebviewViewProvider('sleepycoderust.chat',h,{webviewOptions:{retainContextWhenHidden:false}}),
     vscode.workspace.registerTextDocumentContentProvider('sleepycode-edit-preview',{provideTextDocumentContent:u=>h.previewTexts.get(u.toString())||''}));
   for(const id of ['sleepycoderust.openChat','sleepycoderust.focus'])reg(id,()=>vscode.commands.executeCommand('sleepycoderust.chat.focus'));
-  for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow','sleepycoderust.signIn'])reg(id,()=>h.configure());
+  for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow'])reg(id,()=>h.accountAction('account'));
+  for(const action of ['signIn','signOut','selectModel'])reg('sleepycoderust.'+action,()=>h.accountAction(action));
   reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
   reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));

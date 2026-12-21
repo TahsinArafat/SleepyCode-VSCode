@@ -27,11 +27,11 @@ function makeView(){
   class ObservedBridge extends real.Bridge {
     constructor(p){assert.equal(p,bin);super(p);workers.push(this);}
   }
-  const deps={bin,bridge:{Bridge:ObservedBridge,
+  const deps={bin,account:{snapshot:()=>({status:'signedIn',model:'fixture-model',method:'account'}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:syntheticKey,model:'fixture-model'})},bridge:{Bridge:ObservedBridge,
     inference(p,payload,signal,onPartial){assert.equal(p,bin);assert.equal(payload.api_key,syntheticKey);assert.equal(payload.model,'fixture-model');return new Promise((resolve,reject)=>calls.push({signal,onPartial,resolve,reject,payload}));}}};
   try{
     const context={extensionUri:uri(path.dirname(__dirname)),extensionPath:path.dirname(path.dirname(__dirname)),storageUri:uri(root),
-      globalState:{get(){return 'fixture-model';}},secrets:{async get(k){secretReads.push(k);return syntheticKey;}}};
+      globalState:{get(_k,def){return def;}},secrets:{async get(k){secretReads.push(k);throw Error('Not in this synthetic fixture');}}};
     let body='const onlySelectedSource = 1;';
     const doc={uri:uri('/fixture/selection.ts'),version:1,isClosed:false,offsetAt:p=>p.character,getText:()=>body};
     const editor={document:doc,selection:{isEmpty:false,start:{line:0,character:0},end:{line:0,character:body.length}},

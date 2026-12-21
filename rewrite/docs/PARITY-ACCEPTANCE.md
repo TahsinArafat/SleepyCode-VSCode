@@ -2,9 +2,11 @@
 
 **Baseline:** `sleepycode-agent` 0.11.1, source revision `80f2563`. This is a reading of the tracked source and its public manifest, not a claim that every old feature works or that the new preview has full parity. The user observed a frozen editor, occasional crashes and a 10–20 GB macOS memory spike. That is the report to fix, not a measurement from this audit.
 
-## 0.13 named-thread milestone
+## 0.13 first-party account and named-thread milestone
 
 This branch leaves the frozen 0.12 preview intact. New workspace-local named threads can be created, switched, renamed, restored and paged. A name is not an identity: stable numeric IDs separate two threads with the same label. The default bounded workspace chat and optional pre-existing preview archive remain separate. A named thread saves a completed user/assistant pair atomically, not partial output, selected-source snapshots or inferred system roles. Conflicting writers do not replay a model request. The preview can show older messages explicitly without putting them in the model context or browser bootstrap. This is **not** legacy-tab migration, global cross-workspace search, forking/pinning, or feature equivalence with the full original agent.
+
+The account gate is the existing official **SleepyAI device authorization grant**, not an API-key dialog or an imitation login screen. The browser handles sign-in/consent; the editor reconnects through its own secret storage and lists only allowed chat models. Empty entitlements mean no model requests. No external OAuth callback, production changes, public catalog fallback or old-profile imports are needed. This does not establish live production-account compatibility: document the editor fixture, mocked gateway, and any supervised real login separately. It also does not implement the old usage dashboard, every provider or local model.
 
 ## What a user could reach in 0.11.1
 

@@ -70,7 +70,7 @@ def main():
         version=command([binary,'--version']).strip()
         if version!='sleepycore '+json.loads((ROOT/'package.json').read_text())['version']+' protocol=1':raise SystemExit('Unexpected native core version')
     p=json.loads((ROOT/'package.json').read_text());p.pop('scripts',None)
-    known=['rewrite/host/extension.cjs','rewrite/host/store.cjs','rewrite/host/bridge.cjs','rewrite/host/archive.cjs','rewrite/host/threads.cjs','rewrite/docs/PARITY-ACCEPTANCE.md','rewrite/qa/RESULTS.md','rewrite/legacy-import/README.md','rewrite/legacy-import/bridge.cjs','rewrite/ui/template.cjs','rewrite/ui/panel.js','rewrite/ui/panel.css','media/icon.png','media/sleepycode-o.svg']
+    known=['rewrite/host/extension.cjs','rewrite/host/store.cjs','rewrite/host/bridge.cjs','rewrite/host/archive.cjs','rewrite/host/threads.cjs','rewrite/host/account.cjs','rewrite/docs/PARITY-ACCEPTANCE.md','rewrite/qa/RESULTS.md','rewrite/qa/ACCOUNT-JOURNEY.md','rewrite/legacy-import/README.md','rewrite/legacy-import/bridge.cjs','rewrite/ui/template.cjs','rewrite/ui/panel.js','rewrite/ui/panel.css','media/icon.png','media/sleepycode-o.svg']
     files={'extension/'+name:(ROOT/name).read_bytes() for name in known}
     files['extension/package.json']=(json.dumps(p,separators=(',',':'),ensure_ascii=False)+'\n').encode()
     files['extension/readme.md']=(ROOT/'README.md').read_bytes();files['extension/LICENSE.txt']=(ROOT/'LICENSE').read_bytes()

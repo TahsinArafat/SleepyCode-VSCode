@@ -1,5 +1,6 @@
 //! No filesystem/network on serve startup. One workspace client per child.
 use std::io::{self, BufRead, Write};
+mod account;
 mod infer;
 mod session;
 mod threads;
@@ -68,16 +69,21 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        Some("account") if std::env::args_os().len() == 2 => std::process::exit(account::run()),
         Some("infer") => std::process::exit(infer::run()),
         Some("threads") => {
-            let mut args=std::env::args_os().skip(2);
-            let Some(root)=args.next() else { std::process::exit(2) };
-            if args.next().is_some() { std::process::exit(2); }
+            let mut args = std::env::args_os().skip(2);
+            let Some(root) = args.next() else {
+                std::process::exit(2)
+            };
+            if args.next().is_some() {
+                std::process::exit(2);
+            }
             std::process::exit(threads::run(std::path::Path::new(&root)));
         }
         Some("--version") => println!("sleepycore {} protocol=1", env!("CARGO_PKG_VERSION")),
         _ => {
-            eprintln!("Usage: sleepycore serve|infer|threads ROOT|--version");
+            eprintln!("Usage: sleepycore serve|infer|account|threads ROOT|--version");
             std::process::exit(2);
         }
     }

@@ -91,8 +91,8 @@ function inference(bin,payload,signal,onPartial=()=>{},create=spawnChild){
     child.once('close',(code)=>{
       if(!got?.ok || code!==0) {
         // Only map fixed transport labels. Never echo upstream bodies, URLs or credentials.
-        const msg={'The gateway rejected this credential or model.':'The provider rejected the API key or model.','The gateway reported an account or credit limit.':'The provider reported an account or credit limit.','The gateway is rate-limiting requests. Try again later.':'The provider rate limit was reached.','The gateway is temporarily unavailable.':'The provider is temporarily unavailable.'};
-        return settle(msg[got?.error] || 'The request failed. Check your API key, model and connection.');
+        const msg={'The gateway rejected this credential or model.':'The provider rejected the account session or model.','The gateway reported an account or credit limit.':'The provider reported an account or credit limit.','The gateway is rate-limiting requests. Try again later.':'The provider rate limit was reached.','The gateway is temporarily unavailable.':'The provider is temporarily unavailable.'};
+        return settle(msg[got?.error] || 'The request failed. Check your SleepyAI account, model and connection.');
       }
       if(typeof got.text!=='string'||Buffer.byteLength(got.text)>24*1024)return settle('The provider reply exceeded the local limit.');
       settle(null,got.text);
@@ -101,4 +101,46 @@ function inference(bin,payload,signal,onPartial=()=>{},create=spawnChild){
     child.stdin.end(frame);
   });
 }
-module.exports={Bridge,inference,executable,platformId,reader};
+// One short-lived process per official account HTTP operation. Tokens never go
+// in argv, env, errors, logs, filesystem or webview messages. SecretStorage is
+// owned by the account layer. This deliberately never takes a caller-supplied URL.
+function account(bin,op,args={},signal,create=spawnChild){
+  const fail=code=>Object.assign(new Error('SleepyAI account operation did not complete.'),{code});
+  const fields={start:[],poll:['deviceCode'],refresh:['refreshToken'],models:['accessToken']};
+  if(!Object.hasOwn(fields,op)||!args||typeof args!=='object'||Array.isArray(args)||
+    Object.keys(args).length!==fields[op].length||
+    fields[op].some(k=>!Object.hasOwn(args,k)||typeof args[k]!=='string'||!args[k]||args[k].length>8192)){
+    return Promise.reject(fail('invalid'));
+  }
+  if(signal?.aborted)return Promise.reject(fail('cancelled'));
+  let frame;try{frame=jsonLine({op,...args},32*1024);}catch{return Promise.reject(fail('invalid'));}
+  return new Promise((resolve,reject)=>{
+    let child;try{child=create(bin,'account');}catch{return reject(fail('unavailable'));}
+    let length=0,chunks=[],done=false;
+    const finish=(error,value)=>{
+      if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);
+      chunks=[];try{child.stdin.destroy();child.kill();}catch{}
+      if(error)reject(fail(error));else resolve(value);
+    };
+    const abort=()=>finish('cancelled');
+    const timer=setTimeout(()=>finish('network'),18000);timer.unref?.();
+    signal?.addEventListener('abort',abort,{once:true});
+    if(signal?.aborted){abort();return;}
+    child.stdout.on('data',chunk=>{
+      if(done)return;length+=chunk.length;if(length>65536){finish('invalid');return;}chunks.push(chunk);
+    });
+    child.once('error',()=>finish('unavailable'));
+    child.once('close',code=>{
+      if(done)return;
+      const raw=Buffer.concat(chunks,length);chunks=[];
+      if(!raw.length||raw.indexOf(10)!==raw.length-1){finish('invalid');return;}
+      let value;try{value=JSON.parse(raw.subarray(0,-1));}catch{return finish('invalid');}
+      if(!value||typeof value!=='object'||Array.isArray(value)||typeof value.ok!=='boolean')return finish('invalid');
+      if(!value.ok)return finish(['unauthorized','invalid','network','unavailable'].includes(value.error)?value.error:'invalid');
+      if(code!==0)return finish('unavailable');
+      const {ok:_,...result}=value;finish(null,result);
+    });
+    child.stdin.once('error',()=>finish('unavailable'));child.stdin.end(frame);
+  });
+}
+module.exports={Bridge,inference,account,executable,platformId,reader};
