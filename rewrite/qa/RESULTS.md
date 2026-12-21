@@ -74,3 +74,25 @@ sent one 283-byte state on open, with zero child starts, workspace watchers,
 credential reads, writes or provider calls; its shell measured 7,662 bytes.
 This is not a benchmark of VS Code itself. No new 0.15 installer was produced;
 no real profile, provider or model account was used.
+
+
+## 0.16 local named-thread search and export (Mac ARM64 source)
+
+The same offline suite now passes 69 Rust tests (strict Clippy) and 180 host
+and integration tests, including 7 independent signed-out history journeys.
+All 523 Chromium UI checks passed across the three test appearances/widths.
+The real native worker used by the journeys has SHA256
+`39d0f65b9441b248b158e6fab2250e14a596ba347599fee7469215b50f5e2635`.
+The synthetic empty-sidebar bootstrap stayed at 283 JSON bytes: no outbound
+request, watcher, child, credential read, or write. The mocked shell was 8,012
+bytes. These are not Electron memory measurements.
+
+A native process reading generated named histories returned a 336-byte
+single-hit search response, and preserved a previously valid heavily escaped
+message intact in a 65,591-byte single-record export page. Pages target 64 KiB
+with a strict 72 KiB ceiling for this case; searches examine at most 64 records
+and load at most 256 KiB of local message text per deliberate step. Read-only
+search/export did not cause a model request, automatic context injection, or
+any modification of original threads. No 0.16 VSIX has been built or published.
+See the [integration evidence](HISTORY-JOURNEY.md) and [real-editor
+gates](../docs/REAL-EDITOR-GATES.md).

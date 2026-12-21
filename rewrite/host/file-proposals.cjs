@@ -45,7 +45,7 @@ class FileProposals {
   }
   async review(id){
     this.invalidate();const h=this.h,g=this.group;
-    if(!g||id!==g.id||h._disposed||h.job||h.choosing||h.clearing||h.attaching||h.applying)return;
+    if(!g||id!==g.id||h._disposed||h.job||h.choosing||h.clearing||h.attaching||h.applying||h.historyRun)return;
     h.applying=true;
     const current=()=>{this.invalidate();return !!(!h._disposed&&!g.abort.signal.aborted&&this.group===g&&h.v.workspace.isTrusted);};
     try{

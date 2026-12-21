@@ -28,7 +28,7 @@ class FileControls {
   clear(){this.epoch++;if(this.operation)this.operation.abort.abort();this.drop();}
   async choose(intent='read'){
     if(intent!=='read'&&intent!=='proposeEdits')return;
-    const h=this.h;if(h.job||h.choosing||h.attaching||h.applying||h.clearing||h._disposed)return;
+    const h=this.h;if(h.job||h.choosing||h.attaching||h.applying||h.clearing||h.historyRun||h._disposed)return;
     const epoch=this.epoch,initialView=h.view,initialThread=h.named?.id||0;h.attaching=true;
     let op;
     try{

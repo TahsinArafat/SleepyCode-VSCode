@@ -63,14 +63,14 @@ class Controller {
     return this.loaded;
   }
   async chooseThread(){
-    if(this._disposed||this.choosing)return;
+    if(this._disposed||this.choosing||this.historyRun)return;
     await this.load();if(this._disposed||this.choosing)return;
     if(this.job||this.applying||this.attaching||this.clearing){this.notice='Finish or stop the current operation before switching conversations.';this.post();return;}
     if(!this.c.storageUri?.fsPath){this.notice='Open a workspace to create and save named threads.';this.post();return;}
     this.choosing=true;
     try{
       const {choose,browse,viewMessage}=require('./threads.cjs');
-      await choose(this.v,this.book(),this.named,{
+      const next=await choose(this.v,this.book(),this.named,{
         switch:id=>this.switchThread(id),
         create:name=>this.switchThread(-1,name),
         rename:async name=>{
@@ -78,12 +78,75 @@ class Controller {
           const r=await this.book().call('rename',{id:this.named.id,revision:this.named.revision,name});
           if(!this._disposed&&require('./threads.cjs').metaOk(r.thread)){this.named=r.thread;this.notice='Thread renamed.';this.post();}
         },
+        historyTools:()=>({openHistoryTools:true}),
         history:()=>this.named&&!this.failedRestore?browse(this.v,this.book(),this.named,async text=>{
           this.closePeek?.();this.closePeek=await viewMessage(this.v,text);
         }):null
       });
+      if(next?.openHistoryTools&&!this._disposed){this.choosing=false;await this.historyAction('choose',this.named?.id||0);}
     }catch(e){if(!this._disposed){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'Could not open the conversation chooser.';this.post();}}
     finally{this.choosing=false;}
+  }
+  historyScope(){
+    const v=this.v,storage=this.c.storageUri;
+    if(this._disposed||!v.workspace.isTrusted||v.env?.remoteName||!storage?.fsPath||
+       (storage.scheme&&storage.scheme!=='file')||!path.isAbsolute(storage.fsPath))return null;
+    const roots=v.workspace.workspaceFolders;
+    if(!Array.isArray(roots)||!roots.length||roots.length>64||roots.some(f=>!f?.uri||f.uri.scheme!=='file'||f.uri.authority))return null;
+    // Identity only; no stat, directory search, or disk input at startup or on a key press.
+    return JSON.stringify([storage.fsPath,...roots.map(f=>f.uri.toString()).sort()]);
+  }
+  historyNotice(message){
+    this.notice=message;
+    if(!this.view&&!this._disposed)this.v.window.showInformationMessage?.(message);
+    this.post();
+  }
+  async historyAction(action='choose',expectedId){
+    if(this._disposed||this.job||this.choosing||this.clearing||this.applying||this.attaching||this.historyRun||
+       !['choose','search','export'].includes(action))return;
+    const scope=this.historyScope();
+    if(!scope){this.historyNotice('Open a trusted local workspace to search or export a named conversation.');return;}
+    await this.load();
+    if(this._disposed||this.historyRun||this.job||this.choosing||this.clearing||this.applying||this.attaching||scope!==this.historyScope())return;
+    const t=this.named;
+    if(!t||this.failedRestore||!require('./threads.cjs').metaOk(t)||(expectedId!==undefined&&expectedId!==t.id)){
+      this.historyNotice('Select a named conversation in this workspace first. Workspace chat and legacy history are separate.');return;
+    }
+    const op={id:t.id,revision:t.revision,scope,view:this.view,abort:new AbortController()};this.historyRun=op;this.notice='';this.post();
+    const stillCurrent=()=>!this._disposed&&!op.abort.signal.aborted&&this.historyRun===op&&!this.job&&this.named?.id===op.id&&
+      this.named.revision===op.revision&&this.historyScope()===scope&&this.view===op.view&&(!op.view||op.view.visible!==false);
+    let changed;
+    try{
+      // Watch workspace membership only while the human-requested operation is open.
+      changed=this.v.workspace.onDidChangeWorkspaceFolders?.(()=>{if(!stillCurrent())op.abort.abort();});
+      if(!stillCurrent())return;
+      if(action==='choose'){
+        const choices=[{label:'Search messages…',detail:'Look for literal text in this thread, locally',action:'search'},
+          {label:'Export a local transcript…',detail:'Save a new JSON Lines file only after confirmation',action:'export'}];
+        const pick=await this.v.window.showQuickPick(choices,{title:'Current named thread: local history',placeHolder:'No messages or queries are sent to SleepyAI'});
+        if(!stillCurrent()||!pick||!choices.includes(pick))return;
+        action=pick.action;
+      }
+      const options={signal:op.abort.signal,stillCurrent};
+      let r;
+      if(action==='search'){
+        options.preview=async text=>{
+          if(!stillCurrent())throw new Error('stale history');
+          this.closePeek?.();this.closePeek=null;
+          const close=await require('./threads.cjs').viewMessage(this.v,text,{stillCurrent,signal:op.abort.signal});
+          if(!stillCurrent()){close?.();throw new Error('stale history');}
+          this.closePeek=close;
+        };
+        r=await require('./search-thread.cjs').searchThread(this.v,this.book(),{...t},options);
+      }else r=await require('./export-thread.cjs').exportThread(this.v,this.book(),{...t},options);
+      if(!stillCurrent())return;
+      const statuses={viewed:'Opened the chosen message locally as read-only text.',done:'Local search finished. No search results were added to chat.',cancelled:'Local history action cancelled.',
+        changed:'The conversation or workspace changed. Start again to use the latest revision.',invalid:'Use a valid search term or choose a new local .jsonl destination in the workspace.',exists:'A file already exists at that location. Nothing was overwritten.',
+        unavailable:'Could not finish the local history action. No export was confirmed.'};
+      if(r?.status==='exported'&&Number.isSafeInteger(r.count)&&r.count>=0){this.historyNotice('Exported '+r.count+' messages to the local file you chose. No messages were sent to SleepyAI.');}
+      else this.historyNotice(statuses[r?.status]||'No history action was confirmed.');
+    }catch{if(stillCurrent())this.historyNotice('Local history is unavailable or has changed. No export was confirmed.');}
+    finally{changed?.dispose();if(this.historyRun===op)this.historyRun=null;this.post();}
   }
   async checkDraft(){
     const view=this.view;if(!view||view.visible===false)return false;
@@ -97,6 +160,7 @@ class Controller {
   }
   async switchThread(id,name){
     if(this.job||this.applying||this.attaching||this.clearing||this._disposed)return false;
+    if(this.historyRun)this.historyRun.abort.abort();
     if(id===(this.named?.id||0)&&!this.failedRestore)return true;
     const unknownDraft=await this.checkDraft();if(this._disposed||this.job)return false;
     if(unknownDraft||this.draft||this.selection||this.proposal||this.fileRefs?.summary()||this.filePlans?.summary()){
@@ -173,7 +237,7 @@ class Controller {
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
     this.posting=true;
-    const state={type:'state',fileProposal:this.filePlans?.summary()||null,fileContext:this.fileRefs?.summary()||null,auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
+    const state={type:'state',fileProposal:this.filePlans?.summary()||null,fileContext:this.fileRefs?.summary()||null,auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,...(this.historyRun?{historyBusy:true}:{}),draftContext:this.selection?.label||'',canApply:!!this.proposal,
       streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
     const view=this.view;
     Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost());
@@ -204,13 +268,14 @@ class Controller {
   persist(){if(this.named)return;this.rev=(this.rev||0)+1;this.store.save(this.base).catch(()=>{if(!this._disposed){this.notice='Chat works, but local history could not be saved.';this.post();}});}
   setState(s){const data=validated(s);if(!data)throw new Error('Invalid state from the native core.');this.base=data;}
   cancel(notice='Stopped.'){
+    if(this.historyRun&&!this.job){this.historyRun.abort.abort();this.notice='Local history action stopped.';this.post();return;}
     if(this.job?.committing){this.notice='Saving the finished reply to this thread.';this.post();return;}
     const job=this.job;if(job){job.abort.abort();this.job=null;}this.filePlans?.clear();
     if(job?.namedBefore){this.base=job.namedBefore;if(!this.draft)this.draft=job.text;}
     this.killCore();this.proposal=null;this.notice=notice;this.error='';this.post(job?.namedBefore?{recoverDraft:this.draft||''}:{});
   }
   async clear(){
-    if(this.clearing||this.choosing||this.applying||this.job?.committing)return;this.clearing=true;
+    if(this.clearing||this.choosing||this.applying||this.job?.committing||this.historyRun)return;this.clearing=true;
     try{
       await this.load();const answer=await this.v.window.showWarningMessage(this.named?'Clear all saved messages from “'+this.named.name+'”? Its name and other threads are kept.':'Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
       if(answer!=='Clear conversation'||this._disposed)return;await this.load();
@@ -224,7 +289,7 @@ class Controller {
     }finally{this.clearing=false;}
   }
   async attach(){
-    if(this.job||this.attaching||this.choosing||this.clearing||this.applying)return;this.attaching=true;const startingId=this.named?.id||0;
+    if(this.job||this.attaching||this.choosing||this.clearing||this.applying||this.historyRun)return;this.attaching=true;const startingId=this.named?.id||0;
     try{
       const snapshot=selectionOf(this.v);
       if(this.selection){
@@ -244,6 +309,7 @@ class Controller {
   }
   async send(text,expectedId=this.named?.id||0,fileId=undefined){
     if(this.job||this.attaching||this.applying||this.choosing||this.clearing||this._disposed)return;
+    if(this.historyRun){this.notice='Finish or cancel the local history action before sending.';this.post();return;}
     if(!this.v.workspace.isTrusted){this.error='Trust this workspace before sending a model request.';this.post();return;}
     if(typeof text!=='string'||!text.trim()||text.length>LIMIT||Buffer.byteLength(text)>LIMIT){this.error='Messages must be between 1 byte and 16 KiB.';this.post();return;}
     const fs=this.fileRefs,ref=fileId===undefined?null:fs?.take(fileId);
@@ -377,13 +443,13 @@ class Controller {
     }finally{this.previewTexts.delete(before.toString());this.previewTexts.delete(after.toString());this.applying=false;this.post();}
   }
   resolveWebviewView(view){
-    if(this.view&&this.view!==view){this.fileRefs?.clear();this.filePlans?.clear();}
+    if(this.view&&this.view!==view){this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();}
     this.viewsCleanup.forEach(d=>d.dispose());this.viewsCleanup=[];this.view=view;
     const v=this.v,resource=v.Uri.joinPath(this.c.extensionUri,'rewrite','ui');
     view.webview.options={enableScripts:true,localResourceRoots:[resource]};
     const uri=f=>view.webview.asWebviewUri(v.Uri.joinPath(resource,f)).toString();
     view.webview.html=require('../ui/template.cjs').render({scriptUri:uri('panel.js'),styleUri:uri('panel.css'),nonce:crypto.randomBytes(24).toString('hex'),cspSource:view.webview.cspSource});
-    const handlers={ready:()=>this.ready(),threads:()=>this.chooseThread(),draftSnapshot:m=>{
+    const handlers={ready:()=>this.ready(),threads:()=>this.chooseThread(),threadHistory:m=>this.historyAction('choose',m.threadId),draftSnapshot:m=>{
       const p=this.draftCheck;if(!p||p.view!==view||p.nonce!==m.nonce||p.id!==m.threadId)return;
       if(m.hasUnsent===true){p.finish(true);return;}
       if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT){this.draft=m.text;p.finish(false);}
@@ -396,14 +462,14 @@ class Controller {
       }
       Promise.resolve(handlers[m.type](m)).catch(()=>{this.error='This action did not complete.';this.post();});
     }),view.onDidDispose(()=>{if(this.view===view){
-      this.fileRefs?.clear();this.filePlans?.clear();this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
+      this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
       for(const d of listeners)d.dispose();
     }}));
     if(typeof view.onDidChangeVisibility==='function')this.viewsCleanup.push(view.onDidChangeVisibility(()=>{
-      if(this.view===view&&view.visible===false){this.fileRefs?.clear();this.filePlans?.clear();this.post();}
+      if(this.view===view&&view.visible===false){this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.post();}
     }));
   }
-  dispose(){this._disposed=true;this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
@@ -412,7 +478,7 @@ function activate(c) {
   for(const id of ['sleepycoderust.openChat','sleepycoderust.focus'])reg(id,()=>vscode.commands.executeCommand('sleepycoderust.chat.focus'));
   for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow'])reg(id,()=>h.accountAction('account'));
   for(const action of ['signIn','signOut','selectModel'])reg('sleepycoderust.'+action,()=>h.accountAction(action));
-  reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
+  reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.threadHistory',()=>h.historyAction('choose'));reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
   reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());reg('sleepycoderust.attachFiles',()=>h.refs().choose());
   reg('sleepycoderust.prepareFileEdits',()=>h.refs().choose('proposeEdits'));
   reg('sleepycoderust.reviewFileEdits',()=>{const p=h.filePlans?.summary();if(p)return h.filePlans.review(p.id);});
