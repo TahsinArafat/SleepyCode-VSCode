@@ -85,13 +85,15 @@ textarea:focus-visible{outline:0}textarea::placeholder{color:var(--vscode-input-
 .compose-actions{margin-top:4px;flex-wrap:wrap;row-gap:3px}.spacer{flex:1}.attach,.send,.cancel{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:3px 7px}.attach{color:var(--vscode-input-foreground,var(--fg))}.attach svg{height:14px;width:14px}
 .send,.cancel{font-weight:600;border:1px solid var(--vscode-button-border,transparent);color:var(--vscode-button-foreground,#fff);background:var(--vscode-button-background,#3166ad);padding-inline:10px}
 .send:hover:not(:disabled),.cancel:hover:not(:disabled){background:var(--vscode-button-hoverBackground,#3978c6)}
-.hint-row{justify-content:space-between;align-items:flex-start;color:var(--dim);font-size:10px;line-height:1.4;margin-top:5px;flex-wrap:wrap}
+.hint-row{justify-content:space-between;align-items:center;color:var(--dim);font-size:10px;line-height:1.4;margin-top:5px;column-gap:5px;row-gap:2px;flex-wrap:wrap}
+.file-edits-action{color:var(--accent);padding:2px 4px;margin-inline-start:auto;min-height:20px;line-height:1.2;white-space:normal}
+.file-edit-bar{justify-content:flex-end}.file-edit-bar button{max-width:100%;min-height:24px;padding:4px 8px;text-align:start}
 #count.invalid{color:var(--vscode-errorForeground,#ef8d88)}
 .feedback{margin:0 0 6px;padding:5px 7px;border-left:2px solid var(--accent);color:var(--fg);background:color-mix(in srgb,var(--accent) 8%,var(--bg));overflow-wrap:anywhere;overflow-y:auto;max-height:min(16vh,5em)}
 .feedback.problem{border-color:var(--vscode-errorForeground,#ef8d88);background:var(--vscode-inputValidation-errorBackground,var(--bg))}
 .edit-bar{padding:0 0 6px}.edit-bar button{color:var(--accent)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media(max-width:255px){.masthead{padding-inline:8px}.header-actions{gap:1px}.dock{padding-inline:6px}.thread-tools,.session-tools,.local-bar{padding-inline:6px}.identity{max-width:54%}.hint-row{font-size:9px}.starters{gap:4px}.attach,.send,.cancel{padding-inline:4px}.compose-actions{column-gap:2px}.compose-actions button{font-size:.93em;padding-inline:3px;gap:3px}.compose-actions .spacer,.attach svg,#fileNames{display:none}.compose-actions .send,.compose-actions .cancel{margin-inline-start:auto}}
+@media(max-width:255px){.masthead{padding-inline:8px}.header-actions{gap:1px}.dock{padding-inline:6px}.thread-tools,.session-tools,.local-bar{padding-inline:6px}.identity{max-width:54%}.hint-row{font-size:9px}.starters{gap:4px}.attach,.send,.cancel{padding-inline:4px}.compose-actions{column-gap:2px}.compose-actions button{font-size:.93em;padding-inline:3px;gap:3px}.compose-actions .spacer,.attach svg,#fileNames{display:none}.compose-actions .send,.compose-actions .cancel{margin-inline-start:auto}.optional-hint{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
 @media(max-height:380px){#welcome{margin-top:3px}.masthead{padding-block:3px}.thread-tools,.session-tools{padding-block:2px}.auth-content{margin-block:6px 12px}textarea{min-height:28px;max-height:55px}.dock{padding-block:2px}}
 .vscode-high-contrast button,.vscode-high-contrast-light button{border-color:var(--vscode-contrastBorder,currentColor)}
 @media(forced-colors:active){button,.brand-mark,#composer,.message-body pre{border:1px solid ButtonText}.byline:before,.waiting span{background:CanvasText}}

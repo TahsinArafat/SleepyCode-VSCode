@@ -9,7 +9,7 @@
   const fence = String.fromCharCode(96).repeat(3);
   let records = [], ready = false, busy = false, sendPending = null, acknowledgementTimer = 0;
   let proposal = '', attached = false, inputBytes = 0, composition = false;
-  let selectedRangeLabel='', fileAttachment=null;
+  let selectedRangeLabel='', fileAttachment=null, fileProposal=null;
   let threadId=0, threadName='';
   let auth={status:'signedOut'}, seenSession=false, readingLocal=false, hasLocalHistory=false;
   const chatOpen=()=>auth.status==='signedIn';
@@ -68,7 +68,7 @@
     const model=connected&&auth.model ? auth.model : 'Choose model';
     setText($('modelLabel'),model); $('selectModel').title=model;
     $('selectModel').setAttribute('aria-label',auth.model?'Model: '+model+'. Change model':'Choose a model');
-    setText($('inputHint'),auth.model?'Enter to send · Shift+Enter for a new line':'Choose a model to send messages.');
+    $('keyboardHint').hidden=!auth.model;$('needsModel').hidden=!!auth.model;
     return title;
   }
 
@@ -83,17 +83,35 @@
   }
   // The webview never receives or reads file contents. Accept only bounded
   // basenames and summary metadata from an active, confirmed host snapshot.
-  function reviewedFiles(raw) {
-    if(!validUuid(raw?.id)||!Number.isSafeInteger(raw.count)||raw.count<1||raw.count>3||
-       !Number.isSafeInteger(raw.bytes)||raw.bytes<0||raw.bytes>LIMIT.input||
-       !Array.isArray(raw.names)||raw.names.length!==raw.count)return null;
+  function displayFileNames(list,count) {
+    if(!Number.isSafeInteger(count)||count<1||count>3||!Array.isArray(list)||list.length!==count)return null;
     const names=[];
-    for(const name of raw.names) {
+    for(const name of list) {
       if(typeof name!=='string'||name.length>255||!name.trim()||name==='.'||name==='..'||
          /^[a-z]:/i.test(name)||/[\/\\\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(name))return null;
       const short=clip(name,200);names.push(short.text+(short.cut?'…':''));
     }
-    return {id:raw.id,count:raw.count,bytes:raw.bytes,names};
+    return names;
+  }
+  function reviewedFiles(raw) {
+    if(!validUuid(raw?.id)||!Number.isSafeInteger(raw.bytes)||raw.bytes<0||raw.bytes>LIMIT.input)return null;
+    const intent=raw.intent===undefined?'read':raw.intent;
+    if(intent!=='read'&&intent!=='proposeEdits')return null;
+    const names=displayFileNames(raw.names,raw.count);
+    return names?{id:raw.id, count:raw.count, bytes:raw.bytes, names, intent}:null;
+  }
+  function reviewedProposal(raw) {
+    if(!validUuid(raw?.id))return null;
+    const names=displayFileNames(raw.names,raw.count);
+    return names?{id:raw.id,count:raw.count,names}:null;
+  }
+  function showFileProposal(next) {
+    fileProposal=next;
+    const btn=$('reviewFileEdits'), text=next?'Review proposed edits ('+next.count+')':'Review proposed edits';
+    const detail=next?'Open a native diff to review changes to: '+next.names.join(', ')+'. Nothing is applied automatically.':'';
+    $('fileEditBar').hidden=!next;
+    setText(btn,text);btn.title=detail;
+    btn.setAttribute('aria-label',detail?text+'. '+detail:text);
   }
   function showAttachments(selection,files) {
     // An editable selection and read-only references must never share a turn.
@@ -103,13 +121,18 @@
     $('context').title=selection?'Editor selection for edit review: '+selection:'';
     const selectionAction=selection?'Change or remove editor selection for edit review':'Attach editor selection for edit review';
     $('attach').title=selectionAction;$('attach').setAttribute('aria-label',selectionAction);
+    const wantsEdits=files?.intent==='proposeEdits';
     const names=files?files.names.join(', '):'', n=files?.count||0;
     const count=n===1?'1 file':n+' files';
     const bytes=files?(files.bytes<1024 ? files.bytes+' B' : (files.bytes/1024).toLocaleString('en-US',{maximumFractionDigits:1})+' KiB'):'';
-    const detail=files?'Read-only reference: '+count+', '+files.bytes.toLocaleString('en-US')+' bytes. '+names:'';
+    const detail=files?(wantsEdits?'Files for edit proposals: ':'Read-only reference: ')+count+', '+files.bytes.toLocaleString('en-US')+' bytes. '+names+(wantsEdits?'. No changes are applied until you review and approve.':''):'';
+    setText($('fileKind'),wantsEdits?'Propose edits':'Read-only');
     $('fileContext').hidden=!files;
     $('fileContext').title=detail;setText($('fileMeta'),files?count+' · '+bytes:'');setText($('fileNames'),names);
-    const fileAction=files?'Manage read-only file references. '+detail:'Choose up to 3 workspace files for read-only reference (16 KiB total)';
+    const fileAction=files?(wantsEdits?'Manage the files for this edit request. ':'Manage read-only file references. ')+detail:'Choose up to 3 workspace files for read-only reference (16 KiB total)';
+    const requestAction=wantsEdits?'Choose a new set of files for edit proposals. The current files stay selected unless you confirm a replacement.':'Choose workspace files for edit proposals. You review each proposed change before applying it.';
+    $('prepareFileEdits').title=requestAction;
+    $('prepareFileEdits').setAttribute('aria-label','Request edits to files. '+requestAction);
     $('attachFiles').title=fileAction;$('attachFiles').setAttribute('aria-label',fileAction);
   }
   function windowOf(source, reserved) {
@@ -227,7 +250,8 @@
     $('send').disabled = !ready || !chatOpen() || !auth.model || busy || sendPending !== null || over || !prompt.value.trim();
     $('clear').disabled = !ready || !chatOpen() || busy || (!records.length&&!attached&&!prompt.value);
     picker.disabled=!ready||!chatOpen()||busy||sendPending!==null;
-    $('attachFiles').disabled=picker.disabled||!auth.model;
+    $('attachFiles').disabled=$('prepareFileEdits').disabled=picker.disabled||!auth.model;
+    $('reviewFileEdits').disabled=picker.disabled||!auth.model||!fileProposal;
     $('selectModel').disabled=picker.disabled; $('account').disabled=!ready||!chatOpen()||busy;
     if(ready) picker.title=threadName+' · '+(picker.disabled?'Wait for the request or press Stop before switching.':'Manage chats and threads');
   }
@@ -308,7 +332,11 @@
     const label=reset||!connected?'':safeText(data.draftContext,350);
     const files=sameFileScope&&!reset&&auth.model&&!document.hidden ? reviewedFiles(data.fileContext) : null;
     showAttachments(label,files);
-    proposal=connected&&!reset&&!files&&data.canApply===true ? safeText(data.proposalId,160) : '';
+    const selectionEdit=connected&&!reset&&!files&&data.canApply===true ? safeText(data.proposalId,160) : '';
+    const edits=sameFileScope&&!reset&&!nextBusy&&auth.model&&!document.hidden&&data.fileContext==null&&!label ? reviewedProposal(data.fileProposal) : null;
+    // Conflicting edit types are not acted on from the webview.
+    proposal=edits?'':selectionEdit;
+    showFileProposal(selectionEdit?null:edits);
     busy=nextBusy; ready=true; hostError=error; localError=''; updateError();
     // A named request is provisional until the pair is saved. Restore the
     // failed/canceled prompt only in the same idle conversation and only into
@@ -397,6 +425,14 @@
   $('attachFiles').addEventListener('click',()=>{
     if(ready&&chatOpen()&&auth.model&&!busy&&sendPending===null&&!$('attachFiles').disabled)tellThread('attachFiles');
   });
+  $('prepareFileEdits').addEventListener('click',()=>{
+    if(ready&&chatOpen()&&auth.model&&!busy&&sendPending===null&&!$('prepareFileEdits').disabled)tellThread('prepareFileEdits');
+  });
+  $('reviewFileEdits').addEventListener('click',()=>{
+    if(ready&&chatOpen()&&auth.model&&!busy&&sendPending===null&&fileProposal&&!$('reviewFileEdits').disabled){
+      $('reviewFileEdits').disabled=true;tellThread('reviewFileEdits',{id:fileProposal.id});
+    }
+  });
   $('apply').addEventListener('click',()=>{if(proposal&&!busy){$('apply').disabled=true;tellThread('apply',{id:proposal});}});
   // Controller shows VS Code's native confirmation; it publishes draftCleared
   // only after confirmation. Do not discard a draft for a canceled dialog.
@@ -406,7 +442,7 @@
   $('review').addEventListener('click',()=>starter('Review this change and suggest an improvement:\n'));
   function hideView() {
     flushDraft();
-    if(fileAttachment){showAttachments(selectedRangeLabel,null);checkInput();}
+    if(fileAttachment||fileProposal){showAttachments(selectedRangeLabel,null);showFileProposal(null);checkInput();}
   }
   document.addEventListener('visibilitychange',()=>{if(document.hidden)hideView();});
   window.addEventListener('pagehide',()=>{hideView();clearTimeout(acknowledgementTimer);if(partialFrame)cancelAnimationFrame(partialFrame);},{once:true});

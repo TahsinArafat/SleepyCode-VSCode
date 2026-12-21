@@ -73,9 +73,10 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
     <div id="notice" class="feedback info" hidden></div>
     <div id="error" class="feedback problem" role="alert" hidden></div>
     <div id="editBar" class="edit-bar" hidden><span>Edit available</span><button id="apply" type="button">Review edit</button></div>
+    <div id="fileEditBar" class="edit-bar file-edit-bar" hidden><button id="reviewFileEdits" type="button" disabled>Review proposed edits</button></div>
     <form id="composer" autocomplete="off">
       <div id="context" class="context" hidden><span class="context-kind">Edit selection</span><span id="contextLabel"></span></div>
-      <div id="fileContext" class="context" hidden><span class="context-kind">Read-only</span><span id="fileMeta"></span><span id="fileNames" dir="auto"></span></div>
+      <div id="fileContext" class="context" hidden><span id="fileKind" class="context-kind">Read-only</span><span id="fileMeta"></span><span id="fileNames" dir="auto"></span></div>
       <label class="sr-only" for="prompt">Message SleepyCode</label>
       <textarea id="prompt" rows="3" maxlength="16384" placeholder="Message SleepyCode…" aria-describedby="inputHint" spellcheck="false" disabled></textarea>
       <div class="compose-actions">
@@ -86,7 +87,11 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
         <button id="cancel" class="cancel" type="button" hidden>Stop <span aria-hidden="true">■</span></button>
       </div>
     </form>
-    <div class="hint-row"><span id="inputHint">Enter to send · Shift+Enter for a new line</span><span id="count" hidden></span></div>
+    <div class="hint-row">
+      <span id="inputHint"><span id="keyboardHint">Enter to send<span class="optional-hint"> · Shift+Enter for a new line</span></span><span id="needsModel" hidden>Choose a model to send messages.</span></span>
+      <button id="prepareFileEdits" class="file-edits-action" type="button" title="Choose workspace files for edit proposals. You review each proposed change before applying it." disabled>Request edits to files…</button>
+      <span id="count" hidden></span>
+    </div>
   </footer>
 </div>
 <div id="announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
