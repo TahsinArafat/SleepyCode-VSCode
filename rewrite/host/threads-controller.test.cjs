@@ -74,3 +74,12 @@ test('failed previous named restoration blocks implicit fallback to ordinary cha
     await h.switchThread(0);assert.equal(h.named,undefined);assert.equal(h.failedRestore,false);
   });
 });
+
+test('known named-thread quota exhaustion blocks a provider call and key read before billing',async()=>{
+  await withFixture(async({book,create})=>{
+    let calls=0,secrets=0;const h=create(async()=>{calls++;});h.c.secrets.get=async()=>{secrets++;return 'fake-only';};
+    await h.load();await h.switchThread(-1,'Limited');const oldCall=book.call.bind(book);
+    book.call=async(op,field)=>{const v=await oldCall(op,field);if(op==='load')v.capacity={recordsRemaining:1,bytesRemaining:4096};return v;};
+    await h.send('not sent',h.named.id);assert.equal(calls,0);assert.equal(secrets,0);assert.match(h.error,/No model request/);
+  });
+});

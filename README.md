@@ -37,7 +37,7 @@ Named histories are separate from both 0.11.1 history and the optional 0.12 work
 
 ## Coverage and limits
 
-This is the first runnable Rust milestone, **not the whole old feature set**. Device login, provider/model discovery, MCPs, autonomous multi-step tools, terminal/browser automation, subagents, worktrees, full legacy projections/checkpoints, broad repo indexing, and detachable tabs have not been ported. See [feature and approval matrix](rewrite/docs/PARITY-ACCEPTANCE.md), [benchmarks and their scope](rewrite/qa/RESULTS.md), and the [read-only legacy viewer](rewrite/legacy-import/README.md). Original 0.11.1 is still available in its original checkout and Git history.
+This is the named-conversation Rust milestone, **not the whole old feature set**. Device login, provider/model discovery, MCPs, autonomous multi-step tools, terminal/browser automation, subagents, worktrees, full legacy projections/checkpoints, broad repo indexing, and detachable tabs have not been ported. See [feature and approval matrix](rewrite/docs/PARITY-ACCEPTANCE.md), [benchmarks and their scope](rewrite/qa/RESULTS.md), and the [read-only legacy viewer](rewrite/legacy-import/README.md). Original 0.11.1 is still available in its original checkout and Git history.
 
 The 10–20 GB report was not independently reproduced on a real profile. A fictional 1,024-entry history did expose a large 0.11.1 startup payload (about 6.36 MB); the Rust state is limited to a 64 KiB active window. This is a real reduction in editor traffic, **not** a promise that VS Code now consumes 64 KiB or that its peak RAM is fixed on every machine.
 
@@ -48,6 +48,9 @@ Use Rust with Cargo, Node.js 22+ and Python 3.9+. Download locked crate dependen
 ```sh
 cargo test --locked --manifest-path rewrite/core/Cargo.toml
 cargo clippy --all-targets --locked --manifest-path rewrite/core/Cargo.toml -- -D warnings
+cargo build --release --locked --manifest-path rewrite/core/Cargo.toml
+node --test rewrite/host/threads-controller.test.cjs
+node rewrite/qa/named-threads.cjs rewrite/core/target/release/sleepycore
 node --test rewrite/host/tests.cjs rewrite/host/archive.test.cjs rewrite/legacy-import/test.cjs
 python3 rewrite/scripts/package.py
 ```

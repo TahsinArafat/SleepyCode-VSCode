@@ -2,6 +2,10 @@
 
 **Baseline:** `sleepycode-agent` 0.11.1, source revision `80f2563`. This is a reading of the tracked source and its public manifest, not a claim that every old feature works or that the new preview has full parity. The user observed a frozen editor, occasional crashes and a 10–20 GB macOS memory spike. That is the report to fix, not a measurement from this audit.
 
+## 0.13 named-thread milestone
+
+This branch leaves the frozen 0.12 preview intact. New workspace-local named threads can be created, switched, renamed, restored and paged. A name is not an identity: stable numeric IDs separate two threads with the same label. The default bounded workspace chat and optional pre-existing preview archive remain separate. A named thread saves a completed user/assistant pair atomically, not partial output, selected-source snapshots or inferred system roles. Conflicting writers do not replay a model request. The preview can show older messages explicitly without putting them in the model context or browser bootstrap. This is **not** legacy-tab migration, global cross-workspace search, forking/pinning, or feature equivalence with the full original agent.
+
 ## What a user could reach in 0.11.1
 
 | Journey | Old evidence (paths at the baseline) | What must not be inferred from the new preview |

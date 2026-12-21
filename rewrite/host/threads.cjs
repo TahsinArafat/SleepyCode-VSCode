@@ -45,7 +45,7 @@ async function choose(v,book,active,actions){
     if(!Array.isArray(page.threads)||page.threads.length>12||!page.threads.every(metaOk))throw new ThreadError('storage');
     const items=[button('$(add) New named thread…','new','Saved only in this workspace'),button('$(comment) Workspace chat','ordinary',active?'Original bounded conversation':'Current · original bounded conversation')];
     if(active){items.push(button('$(edit) Rename current thread…','rename'),button('$(history) Browse its earlier messages…','history'));}
-    for(const t of page.threads)items.push({...button(plain(t.name),'select',t.count+' messages'+(active?.id===t.id?' · current':'')),id:t.id});
+    for(const t of page.threads)items.push({...button(plain(t.name),'select','#'+t.id+' · '+t.count+' messages'+(active?.id===t.id?' · current':'')),id:t.id});
     if(idOk(page.before))items.push(button('$(arrow-down) More threads','older'));if(cursors.length>1)items.push(button('$(arrow-up) Previous page','newer'));
     const choice=await v.window.showQuickPick(items,{title:'SleepyCode Rust: Conversations',placeHolder:'Choose a thread or start a new one',matchOnDetail:true});if(!choice)return;
     if(choice.action==='older'){if(cursors.includes(page.before)||cursors.length>=129)throw new ThreadError('storage');cursors.push(page.before);continue;}

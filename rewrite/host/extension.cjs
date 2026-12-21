@@ -91,7 +91,7 @@ class Controller {
     return new Promise(resolve=>{
       const finish=uncertain=>{if(this.draftCheck?.nonce===nonce)this.draftCheck=null;clearTimeout(timer);resolve(uncertain);};
       const timer=setTimeout(()=>finish(true),450);
-      this.draftCheck={nonce,id,finish};
+      this.draftCheck={nonce,id,view,finish};
       Promise.resolve(view.webview.postMessage({type:'captureDraft',nonce,threadId:id})).then(ok=>{if(!ok)finish(true);},()=>finish(true));
     });
   }
@@ -103,15 +103,18 @@ class Controller {
       const yes=await this.v.window.showWarningMessage('Switch conversations and discard this unsent draft, attached selection or unaccepted edit?',{modal:true},'Switch conversation');
       if(yes!=='Switch conversation'||this._disposed||this.job)return false;
     }
+    if(id===0&&this.store.running)await this.store.running;
     const r=id===0?{state:await this.store.read()}:id===-1?await this.book().call('create',{name}):await this.book().call('load',{id});
     if(this._disposed||this.job)return false;
     if(id!==0&&(!require('./threads.cjs').metaOk(r.thread)||!validated(r.state)))throw new Error('Invalid thread.');
     const target=id===0?0:r.thread.id;
-    await this.c.workspaceState?.update('sleepycoderust.activeThread.v1',target||undefined);
+    let remembered=!!this.c.workspaceState;
+    try{await this.c.workspaceState?.update('sleepycoderust.activeThread.v1',target||undefined);}catch{remembered=false;}
     if(this._disposed||this.job)return false;
     this.killCore();this.closePeek?.();this.closePeek=null;this.proposal=null;this.selection=null;this.draft='';
     this.rev=(this.rev||0)+1;this.error='';this.notice=id===0?'Switched to workspace chat.':'Switched to local thread: '+r.thread.name;
     if(id===0){this.named=undefined;this.failedRestore=false;this.setState(r.state);}else this.setThread(r);
+    if(!remembered)this.notice+=' The next-start choice could not be saved.';
     this.nextPost=null;this.partialDue=null;this.post({draftCleared:true,draft:''});return true;
   }
   async ready(){await this.load();this.post({draft:this.draft||''});}
@@ -234,6 +237,11 @@ class Controller {
         if(this.named.revision!==prior.revision){
           this.killCore();this.error='This thread changed in another window. Review the latest messages and send again.';return;
         }
+        // Reject known local capacity exhaustion *before* reading the key or
+        // contacting the provider. Another writer may still race the final save.
+        if(latest.capacity && (latest.capacity.recordsRemaining<2 || latest.capacity.bytesRemaining<Buffer.byteLength(text)+1)){
+          this.error='Named-thread storage is full. No model request was made. Clear saved messages or use workspace chat.';return;
+        }
         job.namedBefore=this.base;job.namedMeta={id:prior.id,revision:prior.revision};job.text=text;
       }
       const model=this.c.globalState.get(MODEL,''),key=await this.c.secrets.get(KEY);
@@ -256,7 +264,7 @@ class Controller {
       const result=await worker.request('finish',{turn:begin.turn,text:reply});if(!current())return;
       if(job.namedMeta){
         job.committing=true;const saved=await this.book().call('complete',{...job.namedMeta,user:text,assistant:reply});job.committing=false;
-        if(!current())return;this.setThread(saved);job.namedSaved=true;
+        if(!current())return;this.setThread(saved);job.namedSaved=true;this.killCore(); // next turn must use the exact committed whole-pair window
       }else{this.setState(result.state);this.persist();this.appendArchive('assistant',reply);}
       if(selected && isCurrent(this.v,selected) && typeof result.replacement==='string'){
         this.proposal={id:crypto.randomUUID(),selection:selected,text:result.replacement};
@@ -304,7 +312,7 @@ class Controller {
     const uri=f=>view.webview.asWebviewUri(v.Uri.joinPath(resource,f)).toString();
     view.webview.html=require('../ui/template.cjs').render({scriptUri:uri('panel.js'),styleUri:uri('panel.css'),nonce:crypto.randomBytes(24).toString('hex'),cspSource:view.webview.cspSource});
     const handlers={ready:()=>this.ready(),threads:()=>this.chooseThread(),draftSnapshot:m=>{
-      const p=this.draftCheck;if(!p||p.nonce!==m.nonce||p.id!==m.threadId)return;
+      const p=this.draftCheck;if(!p||p.view!==view||p.nonce!==m.nonce||p.id!==m.threadId)return;
       if(m.hasUnsent===true){p.finish(true);return;}
       if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT){this.draft=m.text;p.finish(false);}
     },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId),cancel:()=>this.cancel(),clear:()=>this.clear(),configure:()=>this.configure(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
