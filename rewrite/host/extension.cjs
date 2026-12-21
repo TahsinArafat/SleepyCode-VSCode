@@ -65,7 +65,7 @@ class Controller {
   async chooseThread(){
     if(this._disposed||this.choosing)return;
     await this.load();if(this._disposed||this.choosing)return;
-    if(this.job||this.applying||this.clearing){this.notice='Finish or stop the current operation before switching conversations.';this.post();return;}
+    if(this.job||this.applying||this.attaching||this.clearing){this.notice='Finish or stop the current operation before switching conversations.';this.post();return;}
     if(!this.c.storageUri?.fsPath){this.notice='Open a workspace to create and save named threads.';this.post();return;}
     this.choosing=true;
     try{
@@ -85,10 +85,21 @@ class Controller {
     }catch(e){if(!this._disposed){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'Could not open the conversation chooser.';this.post();}}
     finally{this.choosing=false;}
   }
+  async checkDraft(){
+    const view=this.view;if(!view||view.visible===false)return false;
+    const nonce=crypto.randomUUID(),id=this.named?.id||0;
+    return new Promise(resolve=>{
+      const finish=uncertain=>{if(this.draftCheck?.nonce===nonce)this.draftCheck=null;clearTimeout(timer);resolve(uncertain);};
+      const timer=setTimeout(()=>finish(true),450);
+      this.draftCheck={nonce,id,finish};
+      Promise.resolve(view.webview.postMessage({type:'captureDraft',nonce,threadId:id})).then(ok=>{if(!ok)finish(true);},()=>finish(true));
+    });
+  }
   async switchThread(id,name){
-    if(this.job||this.applying||this.clearing||this._disposed)return false;
+    if(this.job||this.applying||this.attaching||this.clearing||this._disposed)return false;
     if(id===(this.named?.id||0)&&!this.failedRestore)return true;
-    if(this.draft||this.selection||this.proposal){
+    const unknownDraft=await this.checkDraft();if(this._disposed||this.job)return false;
+    if(unknownDraft||this.draft||this.selection||this.proposal){
       const yes=await this.v.window.showWarningMessage('Switch conversations and discard this unsent draft, attached selection or unaccepted edit?',{modal:true},'Switch conversation');
       if(yes!=='Switch conversation'||this._disposed||this.job)return false;
     }
@@ -193,13 +204,13 @@ class Controller {
     }finally{this.clearing=false;}
   }
   async attach(){
-    if(this.job||this.attaching||this.choosing)return;this.attaching=true;
+    if(this.job||this.attaching||this.choosing)return;this.attaching=true;const startingId=this.named?.id||0;
     try{
       const snapshot=selectionOf(this.v);
       if(this.selection){
         const choices=snapshot?['Use current selection','Remove attachment']:['Remove attachment'];
         const answer=await this.v.window.showQuickPick(choices,{title:'Selection for your next message'});
-        if(!answer||this.job||this._disposed)return;
+        if(!answer||this.job||this._disposed||startingId!==(this.named?.id||0))return;
         if(answer==='Remove attachment'){this.selection=null;this.notice='Attachment removed.';this.post();return;}
       }
       if(!snapshot){this.notice='Select up to 16 KiB of code in a trusted workspace file, then use Attach selection. Hidden files and key files are excluded.';this.post();return;}
@@ -292,7 +303,11 @@ class Controller {
     view.webview.options={enableScripts:true,localResourceRoots:[resource]};
     const uri=f=>view.webview.asWebviewUri(v.Uri.joinPath(resource,f)).toString();
     view.webview.html=require('../ui/template.cjs').render({scriptUri:uri('panel.js'),styleUri:uri('panel.css'),nonce:crypto.randomBytes(24).toString('hex'),cspSource:view.webview.cspSource});
-    const handlers={ready:()=>this.ready(),threads:()=>this.chooseThread(),draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId),cancel:()=>this.cancel(),clear:()=>this.clear(),configure:()=>this.configure(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
+    const handlers={ready:()=>this.ready(),threads:()=>this.chooseThread(),draftSnapshot:m=>{
+      const p=this.draftCheck;if(!p||p.nonce!==m.nonce||p.id!==m.threadId)return;
+      if(m.hasUnsent===true){p.finish(true);return;}
+      if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT){this.draft=m.text;p.finish(false);}
+    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId),cancel:()=>this.cancel(),clear:()=>this.clear(),configure:()=>this.configure(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
       if(!['ready','configure','threads'].includes(m.type)){
@@ -305,7 +320,7 @@ class Controller {
       for(const d of listeners)d.dispose();
     }}));
   }
-  dispose(){this._disposed=true;this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
