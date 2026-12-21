@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Exercise the production webview assets offline in Chromium (test-only Playwright).
+Run: python3 rewrite/ui/tests/panel-smoke.py [--screenshots /tmp/sleepy-ui]
+No installed extension, real VS Code profile, provider key or provider endpoint.
+"""
+import argparse
+import http.server
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import threading
+import time
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright
+
+UI = Path(__file__).resolve().parents[1]
+MOCK = """(() => {
+  const sent = [];
+  window.acquireVsCodeApi = () => Object.freeze({postMessage: v => sent.push(v)});
+  window.__fixture = {sent, state: args => window.dispatchEvent(new MessageEvent("message", {
+    data:Object.assign({type:'state',busy:false,entries:[]},args)
+  }))};
+})();"""
+NONCE = 'fixtureOnlyNonce0123456789'
+COLORS = {
+    'light': {'--vscode-sideBar-background':'#f7f8fa','--vscode-foreground':'#20232a','--vscode-descriptionForeground':'#555d67','--vscode-input-background':'#fff','--vscode-input-foreground':'#151a20','--vscode-input-placeholderForeground':'#58626a','--vscode-button-background':'#2461a0','--vscode-button-foreground':'#fff','--vscode-textLink-foreground':'#155ea0'},
+    'dark': {'--vscode-sideBar-background':'#202124','--vscode-foreground':'#e9ebee','--vscode-descriptionForeground':'#adb3bc','--vscode-input-background':'#2b2d31','--vscode-button-background':'#3369a8','--vscode-button-foreground':'#fff','--vscode-textLink-foreground':'#9ac7ff'},
+}
+def make_html():
+    task = """const {render}=require(process.argv[1]);process.stdout.write(render({scriptUri:'/panel.js',styleUri:'/panel.css',cspSource:"'self'",nonce:process.argv[2]}));"""
+    return subprocess.check_output(['node','-e',task,str(UI/'template.cjs'),NONCE])
+
+def run_browser(root, args):
+    guard = {'html':make_html()}
+    class Files(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path in ('/','/index.html'): data, mime = guard['html'], 'text/html'
+            elif path in ('/panel.js','/panel.css'): data, mime = (UI/path[1:]).read_bytes(), 'text/javascript' if path.endswith('.js') else 'text/css'
+            elif path == '/favicon.ico': self.send_response(204); self.end_headers(); return
+            else: self.send_error(404); return
+            self.send_response(200); self.send_header('Content-Type', mime+';charset=utf-8')
+            self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+        def log_message(self,*args): pass
+    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Files)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    origin='http://127.0.0.1:'+str(server.server_port)
+    count=0
+    def expect(truth, detail):
+        nonlocal count
+        if not truth: raise AssertionError(detail)
+        count+=1
+    try:
+        with sync_playwright() as pw:
+            installed=os.environ.get('CHROMIUM_PATH') or next((str(x) for x in ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',shutil.which('chromium'),shutil.which('google-chrome')] if x and Path(x).is_file()),None)
+            kw={'headless':True,'args':['--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps','--no-first-run']}
+            if installed: kw['executable_path']=installed
+            browser=pw.chromium.launch(**kw)
+            for width,height,theme in [(780,650,'light'),(310,620,'dark'),(200,330,'dark')]:
+                context=browser.new_context(viewport={'width':width,'height':height},color_scheme=theme,reduced_motion='reduce',device_scale_factor=1,service_workers='block')
+                if width==200: context.set_default_timeout(4000)
+                page=context.new_page(); page.set_default_timeout(3500)
+                remote=[]; errors=[]
+                def routing(route):
+                    if route.request.url.startswith(origin+'/'): route.continue_()
+                    else: remote.append(route.request.url); route.abort()
+                page.route('**/*',routing)
+                page.on('pageerror', lambda e: errors.append(str(e)))
+                page.add_init_script(MOCK); page.goto(origin,wait_until='load')
+                page.evaluate('(tokens)=>{for(const [k,v] of Object.entries(tokens))document.documentElement.style.setProperty(k,v)}',COLORS[theme])
+                if width==200: page.emulate_media(forced_colors='active')
+                sent=lambda:page.evaluate('window.__fixture.sent.filter(x=>x.type!=="draft")')
+                def until(predicate):
+                    # Poll through Playwright's automation context; do not weaken production CSP for eval.
+                    deadline=time.monotonic()+3.5
+                    while time.monotonic()<deadline:
+                        if page.evaluate(predicate): return
+                        time.sleep(.025)
+                    raise AssertionError('timed out waiting for fixture condition: '+predicate)
+                def state(**kwargs): page.evaluate('x=>window.__fixture.state(x)',kwargs)
+                def geometry():
+                    return page.evaluate("""() => {
+                      const d=document.documentElement, f=document.getElementById('composer').getBoundingClientRect(), s=document.getElementById('send').getBoundingClientRect();
+                      return {width:d.clientWidth,scroll:d.scrollWidth,composer:f.right<=d.clientWidth && f.bottom<=d.clientHeight && f.left>=0,
+                        send:s.width===0 || (s.left>=0 && s.right<=d.clientWidth),doc:d.scrollHeight<=d.clientHeight+1};
+                    }""")
+                def fits(where):
+                    g=geometry(); expect(g['width']==g['scroll'] and g['composer'] and g['send'] and g['doc'],where+': '+str(g))
+                def image(name):
+                    if args.screenshots:
+                        args.screenshots.mkdir(exist_ok=True,parents=True)
+                        page.screenshot(path=str(args.screenshots/(name+'.png')),animations='disabled')
+                expect(sent()==[{'type':'ready'}], 'initial handshake only')
+                state(); fits('welcome'); expect(page.get_by_role('heading',name='SleepyCode').count()==1,'heading')
+                expect(page.locator('#send').is_disabled(),'cannot send blank')
+                expect(page.locator('#clear').is_disabled(),'cannot clear blank')
+                page.locator('#configure').focus(); page.keyboard.press('Tab')
+                expect(page.evaluate('document.activeElement.id==="thread"'),'keyboard reaches scrollable transcript'); page.locator('#thread').evaluate('e=>e.blur()')
+                image('welcome-'+str(width)+'-'+theme)
+                page.get_by_role('button',name='Configure model and API key').click(); expect(sent()[-1]=={'type':'configure'},'host config')
+                page.get_by_role('button',name='Explain a function').click()
+                expect(page.locator('#prompt').input_value().startswith('Explain') and len(sent())==2,'starter fills but never transmits')
+                page.locator('#prompt').fill('my original draft')
+                page.locator('#review').click(); expect(page.locator('#prompt').input_value()=='my original draft','starter preserves draft')
+                page.locator('#attach').click(); expect(sent()[-1]=={'type':'attachSelection'},'explicit attachment')
+                state(draftContext='selection · sample.rs:14'); expect(page.locator('#contextLabel').inner_text()=='selection · sample.rs:14','context visible')
+                page.locator('#prompt').fill('alpha')
+                page.locator('#prompt').press('Shift+Enter'); expect(page.locator('#prompt').input_value()=='alpha\n','multiline composer')
+                before=len(sent()); page.locator('#prompt').dispatch_event('compositionstart'); page.locator('#prompt').press('Enter'); page.locator('#prompt').dispatch_event('compositionend')
+                expect(len(sent())==before,'composing Enter not submitted')
+                page.locator('#prompt').fill('অ'*6000); expect(page.locator('#send').is_disabled() and 'Too long' in page.locator('#count').inner_text(),'UTF-8 input cap')
+                page.locator('#prompt').fill('Explain the loop'); page.locator('#prompt').press('Enter')
+                expect(sent()[-1]=={'type':'send','text':'Explain the loop'},'Enter sends one request')
+                page.locator('#prompt').press('Enter'); expect(len(sent())==before+1,'pending latch')
+                state(busy=True); expect(page.locator('#prompt').input_value()=='Explain the loop','busy alone is not acceptance')
+                state(error='Synthetic rejected request'); expect(page.locator('#prompt').input_value()=='Explain the loop' and page.locator('#error').is_visible(),'preflight rejection preserves draft')
+                page.locator('#send').click(); rows=[{'role':'user','text':'Explain the loop'}]
+                state(busy=True,entries=rows); expect(page.locator('#prompt').input_value()=='' and page.locator('#cancel').is_visible() and not page.locator('#send').is_visible(),'ack and stop state')
+                state(busy=True,entries=rows,partial='Grading'); page.locator('#partial').wait_for(state='visible')
+                expect(page.locator('#partialText').inner_text()=='Grading' and page.locator('#messages li').count()==1,'partial row lives outside history')
+                page.evaluate('window.__fixture.streamingNode=document.querySelector("#partialText").firstChild')
+                state(busy=True,entries=rows,partial='Grading looks fine.');until('document.querySelector("#partialText").textContent==="Grading looks fine."')
+                expect(page.evaluate('window.__fixture.streamingNode===document.querySelector("#partialText").firstChild') and page.locator('#partialText').get_attribute('aria-live')=='off','bounded streaming updates the same non-announcing node')
+                page.evaluate("""() => {
+                  const f=window.__fixture; f.row=document.querySelector('#messages li'); f.writes=0;
+                  f.observer=new MutationObserver(records=>{f.writes+=records.length});
+                  f.observer.observe(document.querySelector('#partialText'),{subtree:true,childList:true,characterData:true});
+                  for(let i=0;i<240;i++) f.state({busy:true,entries:[{role:'user',text:'Explain the loop'}],partial:'Grading burst '+i});
+                }""")
+                until('document.getElementById("partialText").textContent==="Grading burst 239"')
+                expect(page.evaluate('window.__fixture.writes<=2 && window.__fixture.row===document.querySelector("#messages li")'),'240 updates coalesce without rebuilding history')
+                page.locator('#cancel').click(); expect(sent()[-1]=={'type':'cancel'} and page.locator('#cancel').is_disabled(),'stop dispatch')
+                state(entries=rows,notice='Request stopped.'); expect(page.locator('#notice').inner_text()=='Request stopped.' and page.locator('#partial').is_hidden() and not page.locator('#partialText').text_content(),'canceled partial discarded')
+                rows.append({'role':'assistant','text':'Keep the bound outside the loop:\n```rust\nfor count in 0..8 { visit(count); }\n```\nThe iterator stops at seven.'})
+                state(entries=rows,canApply=True,proposalId='example-1')
+                expect(page.locator('#messages li').count()==2 and page.locator('#messages pre code').inner_text()=='for count in 0..8 { visit(count); }','safe fenced code')
+                fits('response'); image('conversation-'+str(width)+'-'+theme)
+                page.locator('#apply').click(); expect(sent()[-1]=={'type':'apply','id':'example-1'},'proposal bound to current ID')
+                state(entries=rows,canApply=False,proposalId='old'); expect(not page.locator('#apply').is_visible(),'old edit unavailable')
+                state(entries=[{'role':'assistant','text':'<b>literal</b>'}])
+                expect(page.locator('#messages .message-body').inner_text()=='<b>literal</b>' and page.locator('.message-body b').count()==0,'text never HTML')
+                page.evaluate('window.__fixture.saved = document.querySelector(".message-body").firstChild')
+                state(entries=[{'role':'assistant','text':'<b>literal</b> appended'}])
+                expect(page.evaluate('window.__fixture.saved===document.querySelector(".message-body").firstChild'),'plain append preserves existing text node')
+                state(entries=[{'role':'user','text':'Entry '+str(i)} for i in range(96)],omitted=4)
+                expect(page.locator('#messages li').count()==32 and page.locator('#omitted').inner_text().startswith('68 '),'32 rows + accurate hidden count')
+                page.locator('#thread').evaluate('t=>t.scrollTop=5')
+                state(entries=[{'role':'user','text':'Entry '+str(i)} for i in range(96)],omitted=4)
+                expect(page.locator('#thread').evaluate('t=>t.scrollTop')<10,'stable viewport while reading')
+                many=[{'role':'assistant','text':('ক🙂'*8000)+str(i)} for i in range(35)]; state(entries=many)
+                total=page.locator('.message-body').evaluate_all('els=>els.reduce((n,el)=>n+new TextEncoder().encode(el.textContent).length,0)')
+                expect(0<total<=65536 and page.locator('#messages li').count()<=32,'64 KiB render budget')
+                expect(not page.locator('.message-body').first.inner_text().endswith('\ufffd'),'UTF-8 boundary')
+                fits('long text')
+                state(busy=True,entries=many,partial='🙂'*24000); page.locator('#partial').wait_for(state='visible')
+                rendering=page.locator('.message-body').evaluate_all('els=>els.reduce((n,el)=>n+new TextEncoder().encode(el.textContent).length,0)')
+                expect(rendering<=65536 and len(page.locator('#partialText').inner_text().encode())<=24576,'active partial included in total 64 KiB')
+                state(entries=[{'role':'assistant','text':'Final'}]); expect(page.locator('#partial').is_hidden() and page.locator('#messages li').count()==1,'atomic final replaces provisional text')
+                page.locator('#prompt').fill('Keep my draft')
+                page.locator('#clear').click(); expect(sent()[-1]=={'type':'clear'} and page.locator('#prompt').input_value()=='Keep my draft','native Clear asks host, no optimistic draft loss')
+                state(draftCleared=True); expect(page.locator('#welcome').is_visible() and page.locator('#messages li').count()==0 and page.locator('#prompt').input_value()=='','confirmed reset clears draft')
+                page.locator('#prompt').fill('Continue my unsent question'); until('window.__fixture.sent.some(x=>x.type==="draft" && x.text==="Continue my unsent question")')
+                carried=page.evaluate('window.__fixture.sent.filter(x=>x.type==="draft").at(-1).text')
+                page.reload(wait_until='load'); state(draft=carried); expect(page.locator('#prompt').input_value()==carried,'new webview restores volatile host draft')
+                page.locator('#send').click(); page.locator('#prompt').fill('Newer unsent question')
+                state(busy=True,entries=[{'role':'user','text':carried}]); expect(page.locator('#prompt').input_value()=='Newer unsent question','send acknowledgment cannot erase newer draft')
+                expect(page.evaluate('window.__fixture.sent.filter(x=>x.type==="draft").at(-1).text')=='Newer unsent question','newer draft retained in host memory on acceptance')
+                state(entries=[{'role':'user','text':carried},{'role':'assistant','text':'Done'}]); page.locator('#prompt').fill(carried);page.locator('#send').click()
+                state(busy=True,entries=[{'role':'user','text':carried},{'role':'assistant','text':'Done'}])
+                expect(page.locator('#prompt').input_value()==carried,'duplicate old prompt not a new acceptance')
+                state(error='Simulated failure',entries=[{'role':'user','text':carried},{'role':'assistant','text':'Done'}])
+                page.locator('#prompt').fill('ক'*6000); until('window.__fixture.sent.filter(x=>x.type==="draft").at(-1)?.text===""')
+                expect(page.locator('#count').inner_text().startswith('Too long; draft not retained'),'oversize draft not sent or persisted')
+                expect(not remote and not errors,'no external resource or JS error: '+str(remote)+str(errors))
+                context.close()
+            browser.close()
+    finally:
+        server.shutdown(); server.server_close()
+    print(f'PASS: {count} webview checks; 780x650 light, 310x620 dark, 200x330 forced colors; local mock only.')
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__); parser.add_argument('--screenshots',type=Path); args=parser.parse_args(); run_browser(UI,args)
