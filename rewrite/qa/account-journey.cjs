@@ -146,6 +146,30 @@ function makeView() {
       this.childNodes = []; this.data = ''; this.append(...nodes);
     }
     contains(node) {return node === this || this.childNodes.some(n => n.contains(node));}
+    cloneNode(deep = false) {
+      const node = new Element(this.nodeType,this.data);
+      node.id = this.id;
+      node.attributes = new Map(this.attributes);
+      node.hidden = this.hidden; node.disabled = this.disabled;
+      node.value = this.value; node.defaultValue = this.defaultValue;
+      // DOM cloning copies attributes/state, not listeners.
+      if (deep) node.append(...this.childNodes.map(n => n.cloneNode(true)));
+      return node;
+    }
+    replaceWith(node) {
+      if (this.parentNode) {
+        const p = this.parentNode;
+        node.remove();
+        p.childNodes.splice(p.childNodes.indexOf(this),1,node);
+        node.parentNode = p; this.parentNode = undefined;
+      }
+      // Template roots are otherwise represented by the fixture's ID map.
+      if (this.id && elements.get(this.id) === this) {
+        elements.delete(this.id);
+        if (node.id) elements.set(node.id,node);
+      }
+      this.blur();
+    }
     remove() {
       if (this.parentNode) {
         const p = this.parentNode; this.parentNode = undefined;
@@ -196,6 +220,7 @@ function makeView() {
       for (const m of html.matchAll(/<([a-z][\w-]*)\b([^<>]*\bid="([\w-]+)"[^<>]*)>/gi)) {
         assert(!elements.has(m[3]), 'duplicate real template id #' + m[3]);
         const el = new Element();
+        el.id = m[3]; el.setAttribute('id',m[3]);
         el.hidden = /\shidden(?:\s|$)/.test(m[2]);
         el.disabled = /\sdisabled(?:\s|$)/.test(m[2]);
         elements.set(m[3], el);
@@ -538,7 +563,7 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     await until(() => view.get('contextLabel').textContent.includes('editor.ts'),'view attachment label, not source');
     assert.deepEqual(f.provider,[]);
     view.enter(PROMPT);
-    const trusted = presentation(view.state(),'private');
+    const trusted = presentation(view.state(),'private'), oldComposer = view.get('prompt');
     f.sdk.workspace.isTrusted = false;
     const secretsBefore = f.vault.length, accountBefore = f.http.length;
     sendFromView(); // The queued action still bears the now-stale trusted view.
@@ -551,6 +576,8 @@ test('approval, explicit entitled model, trusted Send, restore and sign out', as
     await until(() => view.state().historyMode==='sessionOnly','trust change removes private history');
     const temporary = presentation(view.state(),'sessionOnly');
     assert.notEqual(temporary.historyViewId,trusted.historyViewId);
+    assert.notEqual(view.get('prompt'),oldComposer,'scope changes replace the native composer node');
+    assert.equal(oldComposer.value,'','the detached composer is wiped too');
     assert.equal(view.get('prompt').value,'','the old private draft must not cross the trust boundary');
     assert.equal(view.get('contextLabel').textContent,'','the old selected source must also be detached');
 
