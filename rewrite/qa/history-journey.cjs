@@ -188,6 +188,12 @@ async function withFixture(run,{pairs=DEFAULT_PAIRS}={}){
       if(id!==undefined)await until(()=>w.state().threadId===id,'current named conversation restored');
       return w;
     },
+    async reattach(){
+      const w=mockView();views.push(w);f.w=w;
+      f.c.resolveWebviewView(w.view);w.send({type:'ready'});
+      await until(()=>!!w.state(),'reopened same controller renderer');
+      return w;
+    },
     async clearObservations(){await wait(4);stored.length=0;},
     boundedState(w=f.w){
       const states=w.frames.filter(x=>x.type==='state');
@@ -316,7 +322,8 @@ test('private history is opt-in and Unicode search pages only when asked',async(
     const w=await f.start();
     assert.equal(w.state().auth.status,'signedIn');
     assert.deepEqual(f.stored,[],'ordinary unopened history does not start native scans');
-    assert.equal(f.scopeWatchers,0);
+    const baseline=f.scopeWatchers;
+    assert.equal(baseline,1,'a signed-in view has one lightweight workspace identity observer, not a file watcher');
     assert.strictEqual(await f.c.switchThread(f.a.id),true);
     await until(()=>w.state().threadId===f.a.id,'explicit switch before history');
     assert.equal(f.historyCalls().length,0,'switch restores the bounded active chat, not its older history');
@@ -348,7 +355,7 @@ test('private history is opt-in and Unicode search pages only when asked',async(
     f.pickInner=items=>{
       const p=parts(items);scopes.push(p.results.map(number));
       assert(p.results.length<=OLD_LIMIT,'one QuickPick page must have at most eight hits');
-      assert.equal(f.scopeWatchers,1,'workspace scope is watched only while explicitly searching');
+      assert.equal(f.scopeWatchers,baseline+1,'only the active search adds a second workspace-scope observer');
       for(const row of p.results){
         assert(Buffer.byteLength(row.description||'')<=256+4,'match descriptions are bounded');
         assert(!JSON.stringify(row).includes(PRIVATE_OTHER),'never search adjacent same-title thread');
@@ -389,7 +396,7 @@ test('private history is opt-in and Unicode search pages only when asked',async(
     assert.equal(f.previews[0].doc.languageId,'plaintext');
     f.closePreview(f.previews[0].doc);
     assert.equal(f.previews[0].doc.getText(),'','closing the read-only view empties its text provider');
-    assert.equal(f.scopeWatchers,0);
+    assert.equal(f.scopeWatchers,baseline,'finishing the operation removes its observer, not the live view identity guard');
     assert(!appears(f.boundedState(),PRIVATE_OLD));
     assert(!appears(f.boundedState(),PRIVATE_OTHER));
     assert(!appearSearchOps(f.boundedState()),'no search query or older content in the sidebar');
@@ -597,7 +604,18 @@ test('cancelled pagination and cancelled export never read another history page'
     assert.equal(f.historyCalls().filter(r=>r.op==='search').length,1);
     assert.equal(f.historyCalls().filter(r=>r.op==='entry').length,0);
     assert.equal(f.previews.length,0);
-    assert.equal(f.scopeWatchers,0);
+    assert.equal(f.scopeWatchers,0,'closing the view removes both search and view identity observers');
+
+    const priorCalls=f.stored.length;
+    f.changeWorkspace(f.outside);
+    await wait(20);
+    assert.equal(f.stored.length,priorCalls,'a closed renderer performs no background read on workspace change');
+    f.changeWorkspace(f.place);
+    const reopened=await f.reattach();
+    assert.equal(f.scopeWatchers,1,'reopening the same private controller rebinds only its view identity observer');
+    const epoch=reopened.state().historyEpoch;
+    f.changeWorkspace(f.outside);
+    await until(()=>reopened.state().historyEpoch>epoch,'open private renderer proactively follows a workspace identity change');
   },{pairs:DEEP_PAIRS});
   await withFixture(async f=>{
     await f.start(f.a.id);
