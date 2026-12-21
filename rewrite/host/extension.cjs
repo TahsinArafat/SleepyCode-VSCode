@@ -8,7 +8,8 @@ const KEY='sleepycoderust.rust.sleepyai.key.v1';
 const MODEL='sleepycoderust.rust.sleepyai.model.v1';
 const LIMIT=16*1024;
 const blockedName=/(?:^|[/\\])(?:\.[^/\\]+|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.[^/\\]+)?|[^/\\]*\.(?:pem|p12|pfx|key|jks|kdbx))(?:$|[/\\])/i;
-const validModel=m=>typeof m==='string' && /^[a-zA-Z0-9][a-zA-Z0-9._/+:-]{0,127}$/.test(m);
+const validModel=m=>typeof m==='string' && /^[a-zA-Z0-9][a-zA-Z0-9._/+@:-]{0,127}$/.test(m);
+const validKey=s=>typeof s==='string' && /^[A-Za-z0-9._~+\/=\-]{4,4096}$/.test(s);
 function selectionOf(v){
   const ed=v.window.activeTextEditor;
   if(!v.workspace.isTrusted||!ed||ed.selection.isEmpty)return null;
@@ -84,8 +85,8 @@ class Controller {
       const model=await this.v.window.showInputBox({title:'Model ID on SleepyAI',prompt:'Enter the exact model ID from your SleepyAI model catalog.',value:validModel(existing)?existing:'',ignoreFocusOut:true,validateInput:m=>validModel(m)?undefined:'Enter a valid model ID (maximum 128 characters).'});
       if(!validModel(model))return;
       if(mode==='Set model and API key'){
-        const key=await this.v.window.showInputBox({title:'SleepyAI API key',prompt:'Stored with VS Code SecretStorage; used only when you press Send.',password:true,ignoreFocusOut:true,validateInput:s=>s.trim().length>=4&&s.length<=4096&&!/[\r\n]/.test(s)?undefined:'Enter an API key, without line breaks.'});
-        if(!key||key.trim().length<4||key.length>4096||/[\r\n]/.test(key))return;
+        const key=await this.v.window.showInputBox({title:'SleepyAI API key',prompt:'Stored with VS Code SecretStorage; used only when you press Send.',password:true,ignoreFocusOut:true,validateInput:s=>validKey(s.trim())?undefined:'Paste just the API key (no Bearer prefix or line breaks).'});
+        if(!key||!validKey(key.trim()))return;
         await this.c.secrets.store(KEY,key.trim());
       }
       await this.c.globalState.update(MODEL,model);this.error='';this.notice='Model saved: '+model;this.post();
