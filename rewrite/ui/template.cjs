@@ -22,6 +22,13 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
       <button id="clear" class="icon-button" type="button" title="Clear conversation" aria-label="Clear conversation" disabled><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4.5 5.5h11M8 5.5V4h4v1.5m-6 0 .7 10.1a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L14 5.5M8.6 8.4v5.3m2.8-5.3v5.3"/></svg></button>
     </div>
   </header>
+  <div class="thread-tools">
+    <button id="threads" class="thread-picker" type="button" aria-label="Chat context loading" disabled>
+      <span id="threadKind" class="thread-kind" aria-hidden="true">CHAT</span>
+      <span id="threadName" class="thread-name" dir="auto">Loading chat…</span>
+      <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6 8 4 4 4-4"/></svg>
+    </button>
+  </div>
   <main id="thread" tabindex="0" aria-label="Conversation">
     <section id="welcome" aria-labelledby="welcomeTitle">
       <p class="eyebrow"><span></span> CODE ASSISTANT</p>
@@ -44,7 +51,7 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
     <form id="composer" autocomplete="off">
       <div id="context" class="context" hidden><span aria-hidden="true" class="context-glyph">⌖</span><span id="contextLabel"></span></div>
       <label class="sr-only" for="prompt">Message SleepyCode</label>
-      <textarea id="prompt" rows="3" maxlength="16384" placeholder="Message SleepyCode…" aria-describedby="inputHint" spellcheck="false"></textarea>
+      <textarea id="prompt" rows="3" maxlength="16384" placeholder="Message SleepyCode…" aria-describedby="inputHint" spellcheck="false" disabled></textarea>
       <div class="compose-actions">
         <button id="attach" type="button" class="attach" title="Attach selected editor text"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="m6.4 11.2 5.5-5.5a2.1 2.1 0 0 1 3 3l-7 7a3.5 3.5 0 0 1-5-5l7.1-7.1"/></svg><span>Selection</span></button>
         <span class="spacer"></span>

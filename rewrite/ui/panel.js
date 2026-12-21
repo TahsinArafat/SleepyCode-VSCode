@@ -3,18 +3,22 @@
   'use strict';
   const host = acquireVsCodeApi();
   const $ = id => document.getElementById(id);
-  const thread = $('thread'), messages = $('messages'), prompt = $('prompt');
+  const thread = $('thread'), messages = $('messages'), prompt = $('prompt'), picker = $('threads');
   const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {ignoreBOM:true});
   const LIMIT = {turns:32, input:16384, reply:24576, history:65536};
   const fence = String.fromCharCode(96).repeat(3);
   let records = [], ready = false, busy = false, sendPending = null, acknowledgementTimer = 0;
   let proposal = '', attached = false, inputBytes = 0, composition = false;
+  let threadId=0, threadName='';
   let hostError = '', localError = '', forceBottom = false, lastAssistant = '';
   let logicalCount=0, sentAtCount=0, draftTimer=0, syncedDraft='', locallyEdited=false;
   let streamId='', partialFrame=0, nextPartial='', paintedPartial='';
   const partialBox=$('partial'), partialNode=document.createTextNode(''); $('partialText').append(partialNode);
   const closeToBottom=()=>thread.scrollHeight-thread.scrollTop-thread.clientHeight<=32;
   function tell(type, params = {}) { host.postMessage(Object.assign({type}, params)); }
+  // Identity is captured at dispatch, so the host can reject operations queued
+  // before a thread switch. Opening the native chooser is not a mutation.
+  function tellThread(type, params = {}) { if(ready) tell(type,{...params,threadId}); }
   function setText(el, value) { if (el.textContent !== value) el.textContent = value; }
   function status(value) { setText($('announcement'), value); }
   function setShownText(el, value) { el.hidden = !value; setText(el, value); }
@@ -129,7 +133,7 @@
     if(!ready || !locallyEdited)return;
     const value=prompt.value, valid=clip(value,LIMIT.input);
     const text=valid.cut ? '' : value;
-    if(force || text!==syncedDraft){syncedDraft=text;tell('draft',{text});}
+    if(force || text!==syncedDraft){syncedDraft=text;tellThread('draft',{text});}
   }
   function edited() {
     locallyEdited=true;checkInput();clearTimeout(draftTimer);draftTimer=setTimeout(flushDraft,180);
@@ -144,9 +148,11 @@
     if (over) prompt.setAttribute('aria-describedby','inputHint count'); else prompt.setAttribute('aria-describedby','inputHint');
     $('send').disabled = !ready || busy || sendPending !== null || over || !prompt.value.trim();
     $('clear').disabled = !ready || busy || (!records.length&&!attached&&!prompt.value);
+    picker.disabled=!ready||busy||sendPending!==null;
+    if(ready) picker.title=threadName+' · '+(picker.disabled?'Wait for the request or press Stop before switching.':'Manage chats and threads');
   }
   function controls() {
-    $('send').hidden=busy; $('cancel').hidden=!busy;
+    $('send').hidden=busy; $('cancel').hidden=!busy; prompt.disabled=!ready;
     $('attach').disabled=!ready||busy;
     $('apply').disabled=busy||!proposal; $('editBar').hidden=!proposal;
     $('waiting').hidden=!busy||!!paintedPartial; checkInput();
@@ -155,11 +161,28 @@
     clearTimeout(acknowledgementTimer); acknowledgementTimer=0; sendPending=null;
   }
   function onState(data) {
-    const stick = forceBottom || closeToBottom();
-    const nextBusy = data.busy === true, wasBusy=busy;
+    if(!Number.isSafeInteger(data.threadId)||data.threadId<0) return;
+    const threadChanged=ready&&data.threadId!==threadId, reset=threadChanged||data.draftCleared===true;
+    const previousName=threadName;
+    const promptWasFocused=threadChanged&&document.activeElement===prompt;
+    if(threadChanged) {
+      // Even identical text in two threads must not share the previous DOM,
+      // selection or pending request; never flush the previous draft here.
+      if(promptWasFocused) prompt.blur();
+      messages.replaceChildren();records=[];lastAssistant='';composition=false;
+    }
+    threadId=data.threadId;
+    threadName=threadId ? (clip(safeText(data.threadName,320),256).text.replace(/\s+/gu,' ').trim()||'Untitled thread') : 'Workspace chat';
+    const labelText=(threadId?'Local thread: ':'')+threadName;
+    setText($('threadKind'),threadId?'LOCAL THREAD':'CHAT');
+    setText($('threadName'),threadName);
+    picker.setAttribute('aria-label',labelText+'. Manage chats and threads');
+    thread.setAttribute('aria-label','Conversation: '+labelText);
+    const stick = threadChanged || forceBottom || closeToBottom();
+    const nextBusy = !reset&&data.busy === true, wasBusy=busy;
     const nextId = nextBusy && typeof data.streamId==='string' && data.streamId.length<=128 ? data.streamId : '';
     const streamChanged = streamId!==nextId;
-    if (streamChanged) stream(''); // discard queued/painted text from the previous turn
+    if (streamChanged||reset) stream(''); // discard queued/painted text from the previous turn
     streamId=nextId;
     const hasPartial=nextBusy&&typeof data.partial==='string'&&data.partial.length>0;
     // Reserve capacity on the opening snapshot, before the first lightweight
@@ -172,12 +195,12 @@
     const omitted=Math.max(0,Number.isSafeInteger(data.omitted)?data.omitted:0);
     logicalCount=omitted+(Array.isArray(data.entries)?data.entries.length:0);
     const error = safeText(data.error);
-    if (!ready && !locallyEdited && typeof data.draft==='string') {
+    if (!reset && !ready && !locallyEdited && typeof data.draft==='string') {
       const saved=clip(data.draft,LIMIT.input);
       if(!saved.cut){prompt.value=saved.text;syncedDraft=saved.text;}
     }
-    if (data.draftCleared===true) {
-      clearTimeout(draftTimer);syncedDraft='';locallyEdited=false;prompt.value='';endPending();
+    if (reset) {
+      clearTimeout(draftTimer);draftTimer=0;syncedDraft='';locallyEdited=false;prompt.value='';endPending();
     } else if (original!==null && logicalCount>sentAtCount && lastUser && lastUser.text===original.trim()) {
       // Busy can be sent before the key, model or selection is validated. Only a
       // new matching user turn counts. A newer draft always wins the race.
@@ -193,18 +216,30 @@
     setShownText($('omitted'),hidden ? hidden+' earlier '+(hidden===1?'message is':'messages are')+' outside this window.' : '');
     reconcile(window.items);
     $('welcome').hidden=!!records.length||nextBusy;
-    const label=safeText(data.draftContext,350);
+    const label=reset?'':safeText(data.draftContext,350);
     attached=!!label; setShownText($('contextLabel'),label); $('context').hidden=!attached;
     $('attach').title=attached?'Change or remove attached selection':'Attach selected editor text';
     $('attach').setAttribute('aria-label',$('attach').title);
-    proposal=data.canApply===true ? safeText(data.proposalId,160) : '';
+    proposal=!reset&&data.canApply===true ? safeText(data.proposalId,160) : '';
     busy=nextBusy; ready=true; hostError=error; localError=''; updateError();
+    // A named request is provisional until the pair is saved. Restore the
+    // failed/canceled prompt only in the same idle conversation and only into
+    // an empty composer; it remains volatile and is never automatically sent.
+    if (!reset && threadId>0 && !busy && prompt.value==='' && typeof data.recoverDraft==='string' && data.recoverDraft) {
+      const recovered=clip(data.recoverDraft,LIMIT.input);
+      if(!recovered.cut&&recovered.text.trim()){
+        prompt.value=recovered.text;locallyEdited=true;flushDraft(true);
+      }
+    }
     setShownText($('notice'),safeText(data.notice));
     $('cancel').disabled=false;
     stream(hasPartial ? data.partial : ''); controls();
+    if(promptWasFocused&&!picker.disabled) picker.focus();
     if (stick) thread.scrollTop=thread.scrollHeight;
     forceBottom=false;
     if (error) status('');
+    else if (threadChanged) status('Opened '+labelText+'.');
+    else if (previousName && previousName!==threadName) status('Renamed local thread to '+threadName+'.');
     else if (busy && (!wasBusy||streamChanged)) status('Request in progress.');
     else if (assistant && (assistant!==lastAssistant || wasBusy)) status('SleepyCode reply available.');
     else if (wasBusy&&!busy) status('Request finished.');
@@ -223,7 +258,7 @@
       if(sendPending===null)return;
       endPending(); localError='The extension has not confirmed your message. Your draft was kept.'; updateError(); checkInput();
     },10000);
-    tell('send',{text:prompt.value.trim()});
+    tellThread('send',{text:prompt.value.trim()});
   });
   prompt.addEventListener('input',edited);
   prompt.addEventListener('compositionstart',()=>{composition=true;});
@@ -233,13 +268,14 @@
       e.preventDefault(); if(!e.repeat&&!busy) $('composer').requestSubmit();
     }
   });
-  $('cancel').addEventListener('click',()=>{if(busy){$('cancel').disabled=true;tell('cancel');}});
+  $('cancel').addEventListener('click',()=>{if(busy){$('cancel').disabled=true;tellThread('cancel');}});
   $('configure').addEventListener('click',()=>tell('configure'));
-  $('attach').addEventListener('click',()=>{if(ready&&!busy)tell('attachSelection');});
-  $('apply').addEventListener('click',()=>{if(proposal&&!busy){$('apply').disabled=true;tell('apply',{id:proposal});}});
+  picker.addEventListener('click',()=>{if(!picker.disabled){flushDraft();tell('threads');}});
+  $('attach').addEventListener('click',()=>{if(ready&&!busy)tellThread('attachSelection');});
+  $('apply').addEventListener('click',()=>{if(proposal&&!busy){$('apply').disabled=true;tellThread('apply',{id:proposal});}});
   // Controller shows VS Code's native confirmation; it publishes draftCleared
   // only after confirmation. Do not discard a draft for a canceled dialog.
-  $('clear').addEventListener('click',()=>{if(!busy&&!$('clear').disabled)tell('clear');});
+  $('clear').addEventListener('click',()=>{if(!busy&&!$('clear').disabled)tellThread('clear');});
   function starter(question) {if(!prompt.value){prompt.value=question;edited();}prompt.focus();prompt.setSelectionRange(prompt.value.length,prompt.value.length);}
   $('explain').addEventListener('click',()=>starter('Explain how this function works:\n'));
   $('review').addEventListener('click',()=>starter('Review this change and suggest an improvement:\n'));

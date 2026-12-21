@@ -22,7 +22,7 @@ MOCK = """(() => {
   const dispatch = data => window.dispatchEvent(new MessageEvent("message", {data}));
   window.__fixture = {
     sent,
-    state: args => dispatch(Object.assign({type:'state',busy:false,entries:[]},args)),
+    state: args => dispatch(Object.assign({type:'state',busy:false,entries:[],threadId:0},args)),
     partial: args => dispatch(Object.assign({type:'partial'},args))
   };
 })();"""
@@ -87,29 +87,34 @@ def run_browser(root, args):
                 def paint(): page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
                 def geometry():
                     return page.evaluate("""() => {
-                      const d=document.documentElement, f=document.getElementById('composer').getBoundingClientRect(), s=document.getElementById('send').getBoundingClientRect();
+                      const d=document.documentElement, f=document.getElementById('composer').getBoundingClientRect(), s=document.getElementById('send').getBoundingClientRect(), t=document.getElementById('threads').getBoundingClientRect();
                       return {width:d.clientWidth,scroll:d.scrollWidth,composer:f.right<=d.clientWidth && f.bottom<=d.clientHeight && f.left>=0,
-                        send:s.width===0 || (s.left>=0 && s.right<=d.clientWidth),doc:d.scrollHeight<=d.clientHeight+1};
+                        send:s.width===0 || (s.left>=0 && s.right<=d.clientWidth),picker:t.left>=0 && t.right<=d.clientWidth,doc:d.scrollHeight<=d.clientHeight+1};
                     }""")
                 def fits(where):
-                    g=geometry(); expect(g['width']==g['scroll'] and g['composer'] and g['send'] and g['doc'],where+': '+str(g))
+                    g=geometry(); expect(g['width']==g['scroll'] and g['composer'] and g['send'] and g['picker'] and g['doc'],where+': '+str(g))
                 def image(name):
                     if args.screenshots:
                         args.screenshots.mkdir(exist_ok=True,parents=True)
                         page.screenshot(path=str(args.screenshots/(name+'.png')),animations='disabled')
                 expect(sent()==[{'type':'ready'}], 'initial handshake only')
+                state(threadId=None)
+                expect(page.locator('#threads').is_disabled() and page.locator('#prompt').is_disabled(),'no control accepts text before valid conversation ID')
                 state(); fits('welcome'); expect(page.get_by_role('heading',name='SleepyCode').count()==1,'heading')
+                expect(page.locator('#threadName').inner_text()=='Workspace chat' and page.locator('#threadKind').inner_text()=='CHAT','unnamed chat labeled distinctly')
                 expect(page.locator('#send').is_disabled(),'cannot send blank')
                 expect(page.locator('#clear').is_disabled(),'cannot clear blank')
                 page.locator('#configure').focus(); page.keyboard.press('Tab')
-                expect(page.evaluate('document.activeElement.id==="thread"'),'keyboard reaches scrollable transcript'); page.locator('#thread').evaluate('e=>e.blur()')
+                expect(page.evaluate('document.activeElement.id==="threads"'),'native thread chooser reachable by Tab')
+                page.keyboard.press('Enter'); expect(sent()[-1]=={'type':'threads'},'thread selection delegated to host from keyboard')
+                page.keyboard.press('Tab'); expect(page.evaluate('document.activeElement.id==="thread"'),'keyboard reaches scrollable transcript'); page.locator('#thread').evaluate('e=>e.blur()')
                 image('welcome-'+str(width)+'-'+theme)
                 page.get_by_role('button',name='Configure model and API key').click(); expect(sent()[-1]=={'type':'configure'},'host config')
-                page.get_by_role('button',name='Explain a function').click()
-                expect(page.locator('#prompt').input_value().startswith('Explain') and len(sent())==2,'starter fills but never transmits')
+                starter_count=len(sent()); page.get_by_role('button',name='Explain a function').click()
+                expect(page.locator('#prompt').input_value().startswith('Explain') and len(sent())==starter_count,'starter fills but never transmits')
                 page.locator('#prompt').fill('my original draft')
                 page.locator('#review').click(); expect(page.locator('#prompt').input_value()=='my original draft','starter preserves draft')
-                page.locator('#attach').click(); expect(sent()[-1]=={'type':'attachSelection'},'explicit attachment')
+                page.locator('#attach').click(); expect(sent()[-1]=={'type':'attachSelection','threadId':0},'explicit attachment scoped to workspace chat')
                 state(draftContext='selection · sample.rs:14'); expect(page.locator('#contextLabel').inner_text()=='selection · sample.rs:14','context visible')
                 page.locator('#prompt').fill('alpha')
                 page.locator('#prompt').press('Shift+Enter'); expect(page.locator('#prompt').input_value()=='alpha\n','multiline composer')
@@ -117,7 +122,7 @@ def run_browser(root, args):
                 expect(len(sent())==before,'composing Enter not submitted')
                 page.locator('#prompt').fill('অ'*6000); expect(page.locator('#send').is_disabled() and 'Too long' in page.locator('#count').inner_text(),'UTF-8 input cap')
                 page.locator('#prompt').fill('Explain the loop'); page.locator('#prompt').press('Enter')
-                expect(sent()[-1]=={'type':'send','text':'Explain the loop'},'Enter sends one request')
+                expect(sent()[-1]=={'type':'send','text':'Explain the loop','threadId':0},'Enter sends one thread-scoped request')
                 page.locator('#prompt').press('Enter'); expect(len(sent())==before+1,'pending latch')
                 state(busy=True); expect(page.locator('#prompt').input_value()=='Explain the loop','busy alone is not acceptance')
                 state(error='Synthetic rejected request'); expect(page.locator('#prompt').input_value()=='Explain the loop' and page.locator('#error').is_visible(),'preflight rejection preserves draft')
@@ -140,7 +145,7 @@ def run_browser(root, args):
                 }""")
                 until('document.getElementById("partialText").textContent==="Grading burst 239"')
                 expect(page.evaluate('window.__fixture.writes<=2 && window.__fixture.row===document.querySelector("#messages li")'),'240 lightweight updates coalesce without rebuilding history')
-                page.locator('#cancel').click(); expect(sent()[-1]=={'type':'cancel'} and page.locator('#cancel').is_disabled(),'stop dispatch')
+                page.locator('#cancel').click(); expect(sent()[-1]=={'type':'cancel','threadId':0} and page.locator('#cancel').is_disabled(),'stop dispatch')
                 page.evaluate("""() => {
                   const f=window.__fixture;
                   f.partial({streamId:'test-turn-a',partial:'Queued before cancel'});
@@ -152,7 +157,7 @@ def run_browser(root, args):
                 state(entries=rows,canApply=True,proposalId='example-1')
                 expect(page.locator('#messages li').count()==2 and page.locator('#messages pre code').inner_text()=='for count in 0..8 { visit(count); }','safe fenced code')
                 fits('response'); image('conversation-'+str(width)+'-'+theme)
-                page.locator('#apply').click(); expect(sent()[-1]=={'type':'apply','id':'example-1'},'proposal bound to current ID')
+                page.locator('#apply').click(); expect(sent()[-1]=={'type':'apply','id':'example-1','threadId':0},'proposal bound to current thread and edit ID')
                 state(entries=rows,canApply=False,proposalId='old'); expect(not page.locator('#apply').is_visible(),'old edit unavailable')
                 state(entries=[{'role':'assistant','text':'<b>literal</b>'}])
                 expect(page.locator('#messages .message-body').inner_text()=='<b>literal</b>' and page.locator('.message-body b').count()==0,'text never HTML')
@@ -181,7 +186,7 @@ def run_browser(root, args):
                 state(entries=[{'role':'assistant','text':'Final'}]); partial(streamId='test-turn-b',partial='Late after finish'); paint()
                 expect(page.locator('#partial').is_hidden() and page.locator('#messages li').count()==1,'atomic final replaces provisional text; late update ignored')
                 page.locator('#prompt').fill('Keep my draft')
-                page.locator('#clear').click(); expect(sent()[-1]=={'type':'clear'} and page.locator('#prompt').input_value()=='Keep my draft','native Clear asks host, no optimistic draft loss')
+                page.locator('#clear').click(); expect(sent()[-1]=={'type':'clear','threadId':0} and page.locator('#prompt').input_value()=='Keep my draft','native Clear asks host, no optimistic draft loss')
                 state(draftCleared=True); expect(page.locator('#welcome').is_visible() and page.locator('#messages li').count()==0 and page.locator('#prompt').input_value()=='','confirmed reset clears draft')
                 page.locator('#prompt').fill('Continue my unsent question'); until('window.__fixture.sent.some(x=>x.type==="draft" && x.text==="Continue my unsent question")')
                 carried=page.evaluate('window.__fixture.sent.filter(x=>x.type==="draft").at(-1).text')
@@ -195,6 +200,62 @@ def run_browser(root, args):
                 state(error='Simulated failure',entries=[{'role':'user','text':carried},{'role':'assistant','text':'Done'}])
                 page.locator('#prompt').fill('ক'*6000); until('window.__fixture.sent.filter(x=>x.type==="draft").at(-1)?.text===""')
                 expect(page.locator('#count').inner_text().startswith('Too long; draft not retained'),'oversize draft not sent or persisted')
+                # A new thread is a different context even if the transcript happens to match.
+                switch_rows=[{'role':'assistant','text':'Same first line'}]
+                state(entries=switch_rows,draftContext='Old file.rs',canApply=True,proposalId='old-edit')
+                page.locator('#prompt').fill('Workspace-only message'); page.locator('#send').click()
+                expect(sent()[-1]['threadId']==0 and page.locator('#threads').is_disabled(),'pending ordinary request scoped to old conversation')
+                page.evaluate('window.__fixture.priorRow=document.querySelector("#messages li")')
+                state(threadId=17,threadName='Sidebar notes',entries=switch_rows,draft='Old hidden draft',draftContext='Old file.rs',canApply=True,proposalId='old-edit')
+                expect(page.locator('#prompt').input_value()=='' and page.locator('#context').is_hidden() and page.locator('#editBar').is_hidden(),'identity switch discards draft, attachment and edit')
+                expect(page.evaluate('window.__fixture.priorRow!==document.querySelector("#messages li")'),'same text in another conversation gets distinct DOM')
+                expect(page.get_by_role('button',name='Local thread: Sidebar notes. Manage chats and threads').count()==1 and page.locator('#threadKind').inner_text()=='LOCAL THREAD','named local thread has accessible current name')
+                page.locator('#threads').click(); expect(sent()[-1]=={'type':'threads'},'named picker also opens the native switcher')
+                page.locator('#attach').click(); expect(sent()[-1]=={'type':'attachSelection','threadId':17},'attachment belongs to active local thread')
+                state(threadId=17,threadName='Sidebar notes',entries=switch_rows,draftContext='New file.rs',canApply=True,proposalId='new-edit')
+                page.locator('#apply').click(); expect(sent()[-1]=={'type':'apply','id':'new-edit','threadId':17},'review is scoped to active thread')
+                name='<b>Review</b> বাংলা '+('a long title '*13).strip()
+                page.locator('#prompt').fill('Keep when renamed')
+                state(threadId=17,threadName=name,entries=switch_rows,draftContext='New file.rs')
+                expect(page.locator('#prompt').input_value()=='Keep when renamed' and page.locator('#contextLabel').inner_text()=='New file.rs','same-ID rename preserves draft and selection')
+                expect(page.locator('#threadName').inner_text()==name and page.locator('#threadName b').count()==0 and name in page.locator('#threads').get_attribute('title'),'long title and tooltip remain literal')
+                fits('long named thread'); image('named-thread-'+str(width)+'-'+theme)
+                until('window.__fixture.sent.some(x=>x.type==="draft"&&x.threadId===17&&x.text==="Keep when renamed")')
+                page.reload(wait_until='load'); state(threadId=17,threadName=name,draft='Keep when renamed',entries=switch_rows)
+                expect(page.locator('#prompt').input_value()=='Keep when renamed','same named thread restores volatile draft after reload')
+                page.locator('#clear').click(); expect(sent()[-1]=={'type':'clear','threadId':17},'clear only targets current local thread')
+                page.locator('#send').click(); expect(sent()[-1]=={'type':'send','threadId':17,'text':'Keep when renamed'},'named request includes stable thread ID')
+                state(threadId=17,threadName=name,busy=True,streamId='named17-stream',partial='Old thread writing',entries=switch_rows+[{'role':'user','text':'Keep when renamed'}])
+                page.locator('#partial').wait_for(state='visible')
+                expect(page.locator('#threads').is_disabled(),'native thread chooser disabled during an active reply')
+                page.locator('#cancel').click(); expect(sent()[-1]=={'type':'cancel','threadId':17},'named reply cancellation scoped to old thread')
+                requests=len(sent()); state(threadId=17,threadName=name,entries=switch_rows,recoverDraft='Keep when renamed',notice='Stopped.')
+                expect(page.locator('#prompt').input_value()=='Keep when renamed' and len(sent())==requests,'canceled named prompt restored without resending')
+                expect(page.evaluate('window.__fixture.sent.at(-1).type==="draft"&&window.__fixture.sent.at(-1).threadId===17'),'recovered text re-synced only to active named thread slot')
+                page.locator('#prompt').fill('A newer draft')
+                state(threadId=17,threadName=name,entries=switch_rows,recoverDraft='Keep when renamed')
+                expect(page.locator('#prompt').input_value()=='A newer draft','recovery never overwrites newer typed text')
+                page.locator('#prompt').fill('')
+                state(threadId=17,threadName=name,entries=switch_rows,recoverDraft='অ'*6000)
+                expect(page.locator('#prompt').input_value()=='','oversize recovered text is rejected')
+                state(threadId=17,threadName=name,busy=True,streamId='named17-second',partial='Pending before switch')
+                page.locator('#partial').wait_for(state='visible')
+                page.evaluate("""() => {
+                  const f=window.__fixture, box=document.getElementById('prompt');
+                  box.value='Draft queued in thread 17';box.dispatchEvent(new Event('input'));
+                  f.partial({streamId:'named17-second',partial:'Queued from old thread'});
+                  f.state({threadId:19,threadName:'New thread',draftCleared:true,recoverDraft:'Draft recovery from old thread'});
+                  f.partial({streamId:'named17-second',partial:'Late from old thread'});
+                }""")
+                paint()
+                expect(page.locator('#partial').is_hidden() and page.locator('#partialText').text_content()=='' and page.locator('#prompt').input_value()=='','queued partial and local draft dropped on thread switch')
+                page.wait_for_timeout(235)
+                expect(page.evaluate('!window.__fixture.sent.some(m=>m.type==="draft"&&m.text==="Draft queued in thread 17")'),'old debounced draft cannot write into new thread')
+                page.locator('#prompt').fill('Only for thread 19'); page.locator('#send').click()
+                expect(sent()[-1]=={'type':'send','threadId':19,'text':'Only for thread 19'},'new thread can immediately send without prior pending state')
+                state(threadId=0,threadName='Ignored name',draftCleared=True)
+                state(recoverDraft='Never restore a named draft into workspace chat')
+                expect(page.locator('#threadName').inner_text()=='Workspace chat' and page.locator('#prompt').input_value()=='','return to workspace chat restores normal label without bleeding state')
                 expect(not remote and not errors,'no external resource or JS error: '+str(remote)+str(errors))
                 context.close()
             browser.close()
