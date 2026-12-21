@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
+mod history_query;
 mod store;
 
 const MAX_INPUT: usize = 320 * 1024;
@@ -61,6 +62,26 @@ enum Request {
     Page {
         id: u64,
         before: Option<u64>,
+    },
+    Search {
+        id: u64,
+        revision: u64,
+        query: String,
+        before: Option<u64>,
+    },
+    Entry {
+        id: u64,
+        revision: u64,
+        seq: u64,
+    },
+    ExportPage {
+        id: u64,
+        revision: u64,
+        after: Option<u64>,
+    },
+    Check {
+        id: u64,
+        revision: u64,
     },
     Complete {
         id: u64,
@@ -285,17 +306,29 @@ fn dispatch(root: &Path, request: Request) -> Result<Value> {
                 name: name_input(name)?,
             }
         }
-        Request::List { before } if before.is_some_and(|n| !positive(n)) => {
+        Request::List { before }
+        | Request::Page { before, .. }
+        | Request::Search { before, .. }
+        | Request::ExportPage { after: before, .. }
+            if before.is_some_and(|n| !positive(n)) =>
+        {
             return Err("invalid_cursor")
         }
-        Request::Page { before, .. } if before.is_some_and(|n| !positive(n)) => {
-            return Err("invalid_cursor")
+        Request::Entry { seq, .. } if !positive(seq) => return Err("invalid_cursor"),
+        Request::Search { ref query, .. }
+            if query.is_empty() || query.len() > history_query::MAX_QUERY_BYTES =>
+        {
+            return Err("invalid_query")
         }
         Request::Load { id }
         | Request::Page { id, .. }
         | Request::Rename { id, .. }
         | Request::Clear { id, .. }
         | Request::Complete { id, .. }
+        | Request::Search { id, .. }
+        | Request::Entry { id, .. }
+        | Request::ExportPage { id, .. }
+        | Request::Check { id, .. }
             if !positive(id) =>
         {
             return Err("invalid_request")
@@ -303,6 +336,10 @@ fn dispatch(root: &Path, request: Request) -> Result<Value> {
         Request::Clear { revision, .. }
         | Request::Complete { revision, .. }
         | Request::Rename { revision, .. }
+        | Request::Search { revision, .. }
+        | Request::Entry { revision, .. }
+        | Request::ExportPage { revision, .. }
+        | Request::Check { revision, .. }
             if !positive(revision) =>
         {
             return Err("invalid_request")
@@ -338,6 +375,19 @@ fn dispatch(root: &Path, request: Request) -> Result<Value> {
             let w = window(&disk, t, before, true, None)?;
             Ok(json!({"ok":true,"entries":w.entries,"before":w.before}))
         }
+        Request::Search {
+            id,
+            revision,
+            query,
+            before,
+        } => history_query::search(&disk, id, revision, &query, before),
+        Request::Entry { id, revision, seq } => history_query::entry(&disk, id, revision, seq),
+        Request::ExportPage {
+            id,
+            revision,
+            after,
+        } => history_query::export_page(&disk, id, revision, after),
+        Request::Check { id, revision } => history_query::check(&disk, id, revision),
         Request::Create { name } => {
             if disk.index.threads.len() >= MAX_ROOMS {
                 return Err("quota");
