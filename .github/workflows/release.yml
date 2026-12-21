@@ -1,41 +1,17 @@
-name: Package VSIX
-
-on:
-  workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
-
+name: Build a preview artifact (manual; does not publish)
+on: workflow_dispatch
 permissions:
   contents: read
-
 jobs:
   package:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci
-      - name: Validate release metadata
-        run: npm run verify:release
-        env:
-          SLEEPYCODE_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-      # `check` builds first (package-shape asserts the built webview bundles
-      # ship) and the browser suites need Chromium on disk.
-      - run: npx playwright-core install --with-deps chromium-headless-shell
-      - run: npm run check
-      - run: npm run build
-      - name: Package extension
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          VERSION=$(node -p "require('./package.json').version")
-          npx vsce package --out "artifacts/sleepycode-${VERSION}.vsix"
+      - run: cargo test --locked --manifest-path rewrite/core/Cargo.toml
+      - run: python3 rewrite/scripts/package.py
       - uses: actions/upload-artifact@v5
         with:
-          name: sleepycode-vsix
-          path: artifacts/*.vsix
+          name: linux-host-native-preview
+          retention-days: 1
+          path: artifacts/rust-preview/*
           if-no-files-found: error
