@@ -273,6 +273,10 @@ fn fixture_with(reply: impl FnOnce(&mut TcpStream) + Send + 'static) -> Fixture 
                 Err(e) => panic!("fixture was not called: {}", e.kind()),
             }
         };
+        // Some Unix systems inherit O_NONBLOCK from the listener: under load
+        // accept can precede the first client header. Our bounded blocking
+        // observer must wait for bytes rather than treating EAGAIN as a failure.
+        sock.set_nonblocking(false).unwrap();
         sock.set_read_timeout(Some(WAIT)).unwrap();
         sock.set_write_timeout(Some(WAIT)).unwrap();
         let mut input = BufReader::new(sock);
