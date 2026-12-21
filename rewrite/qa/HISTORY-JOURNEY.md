@@ -1,6 +1,6 @@
 # Local history search and export: acceptance check
 
-From the rewrite checkout, use Node 22+ and the matching native 0.16 sidecar.
+From the rewrite checkout, use Node 22+ and the matching native 0.17 sidecar.
 The default is the development release build. Set SLEEPYCODE_TEST_BINARY to
 the extracted matching VSIX's sleepycore (sleepycore.exe on Windows) to test
 that exact binary.
@@ -27,7 +27,9 @@ runs Send or calls a provider.
   indexing, or export. Switching to a named thread restores only its normal
   recent chat window. From that thread, choose Search messages or Export a local
   transcript. Workspace chat, a stale thread ID, and an untrusted workspace do
-  not start a search or export. The operations still work while signed out.
+  not start a search or export. Both operations require a current remembered
+  sign-in with a private local namespace. Signed-out and Session Only chat
+  cannot open any saved history.
 * **Literal search with explicit older pages.** The fixture has 104 messages
   and two distinct threads with the same display name. Bengali, emoji and
   punctuation match literal text, not regex. The first 64 scanned messages
@@ -49,12 +51,12 @@ runs Send or calls a provider.
   nor exports outside the selected trusted workspace. Cancellation, revoked
   scope and a conflicting new thread revision leave no final or staged file
   in the tested pre-publication cases.
-* **Local data is not account isolation.** A different mock SleepyAI identity
-  reopened the same workspace and read the same saved named thread, without
-  obtaining credentials or contacting a service. Named history belongs to the
-  local workspace's extension storage. The file you export is not encrypted.
-  Choosing a path watched by a backup, Git, or sync tool may share it outside
-  this extension; choose a suitable private folder.
+* **A different sign-in cannot browse this namespace.** The test reopened the
+  same workspace with an identically labeled but separate mock sign-in. The
+  previous thread and its records were not opened. This is in-app scoping,
+  not filesystem encryption. A JSONL file you explicitly export is unencrypted
+  and outside the account gate. A backup, Git or sync tool may share it outside
+  the extension; choose an appropriate private folder.
 
 ## Limits
 

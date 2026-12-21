@@ -33,7 +33,9 @@ const NONMATCH='বাংলা ক কলম 🫧';
 const PRIVATE_OLD='qa_old_body_never_in_sidebar_or_model';
 const PRIVATE_OTHER='qa_same_title_different_thread';
 const OLD_NAME='qa_old_named_thread_record';
-const MARKER='sleepycoderust.activeThread.v1';
+const SCOPE_A='f1234567-1234-41ab-8123-1234567890ab';
+const SCOPE_B='f1234567-1234-42ab-8123-1234567890ab';
+const MARKER=s=>'sleepycoderust.private.activeThread.v1.'+s;
 const OLD_LIMIT=8;
 const SCAN_LIMIT=64;
 const DEFAULT_PAIRS=6;
@@ -94,12 +96,15 @@ function mockView(){
       onDidReceiveMessage(fn){receive=fn;return{dispose(){}};},
       postMessage(m){
         frames.push(structuredClone(m));
-        if(m.type==='captureDraft')queueMicrotask(()=>receive({type:'draftSnapshot',nonce:m.nonce,threadId:m.threadId,text:''}));
+        if(m.type==='captureDraft')queueMicrotask(()=>receive({type:'draftSnapshot',nonce:m.nonce,threadId:m.threadId,text:'',
+          historyViewId:m.historyViewId??frames.findLast(x=>x.type==='state')?.historyViewId,
+          historyEpoch:m.historyEpoch??frames.findLast(x=>x.type==='state')?.historyEpoch}));
         return Promise.resolve(true);
       }
     }
   };
-  return {view,frames,state:()=>frames.findLast(x=>x.type==='state'),send(m){assert(receive);receive(m);},close(){close?.();}};
+  const state=()=>frames.findLast(x=>x.type==='state');
+  return {view,frames,state,send(m){assert(receive);const s=state();receive({historyViewId:s?.historyViewId,historyEpoch:s?.historyEpoch,...m});},close(){close?.();}};
 }
 function formatRow(role,i){
   if(i<6)return QUERY+' · '+OLD_NAME+' · '+role+' '+i+
@@ -114,6 +119,7 @@ async function missing(p){await assert.rejects(fs.lstat(p),{code:'ENOENT'});}
 async function withFixture(run,{pairs=DEFAULT_PAIRS}={}){
   const d=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'sleepy-history-qa-'));
   const place=path.join(d,'workspace'),storage=path.join(d,'private-store'),outside=path.join(d,'outside');
+  const vault=id=>path.join(storage,'sleepycoderust-private-v1',id);
   const outputs={
     valid:path.join(place,'data','chosen-thread.jsonl'),
     existing:path.join(place,'data','existing.jsonl'),
@@ -123,15 +129,16 @@ async function withFixture(run,{pairs=DEFAULT_PAIRS}={}){
     foreign:path.join(outside,'outside.jsonl'),
     pathRace:path.join(place,'data','race-existing.jsonl'),
   };
-  await Promise.all([fs.mkdir(path.join(place,'data'),{recursive:true}),fs.mkdir(outside),fs.mkdir(storage)]);
+  await Promise.all([fs.mkdir(path.join(place,'data'),{recursive:true}),fs.mkdir(outside),fs.mkdir(vault(SCOPE_A),{recursive:true,mode:0o700})]);
   await fs.writeFile(outputs.existing,'original synthetic destination bytes\n');
   const stored=[],peers=[],controllers=[],views=[],menus=[],inputs=[],dialogs=[],previews=[],saves=[],progress=[],prompts=[],closes=[];
   const providerDocs=new Map(),memento=new Map(),closeDocs=events(),workspaceChange=events();
   let scopeWatchers=0;
-  let authLabel, accountTouches=0, credentialTouches=0, fakeWorkspaces=[{name:'Fixture project',uri:uri(place)}];
+  let authLabel='Fixture account', namespace=SCOPE_A,binding={};
+  let accountTouches=0, credentialTouches=0, fakeWorkspaces=[{name:'Fixture project',uri:uri(place)}];
   class TracedBook extends ThreadBook {
     async call(op,fields={},options={}){
-      const event={op,fields:structuredClone(fields),signal:options.signal};
+      const event={op,fields:structuredClone(fields),signal:options.signal,root:this.root};
       stored.push(event);
       try{
         const result=await super.call(op,fields,options);
@@ -142,11 +149,11 @@ async function withFixture(run,{pairs=DEFAULT_PAIRS}={}){
       }catch(e){event.failure=e.code||'fixture_error';throw e;}
     }
   }
-  function book(){const instance=new TracedBook(storage,()=>bin);peers.push(instance);return instance;}
+  function book(directory=vault(SCOPE_A)){const instance=new TracedBook(directory,()=>bin);peers.push(instance);return instance;}
   const account={
     async ready(){accountTouches++;},
     snapshot:()=>authLabel?{status:'signedIn',method:'account',model:'fixture/model',label:authLabel}:{status:'signedOut',method:'account'},
-    binding:()=>undefined,
+    binding:()=>authLabel?binding:undefined,historyScope:()=>authLabel?namespace:undefined,
     async credentials(){credentialTouches++;noNetwork();},
     dispose(){}
   };
@@ -158,13 +165,13 @@ async function withFixture(run,{pairs=DEFAULT_PAIRS}={}){
     get accountTouches(){return accountTouches;},get credentialTouches(){return credentialTouches;},
     commands:[],fixtureRows:[],
     historyCalls:()=>stored.filter(x=>HISTORY_OPS.test(x.op)),
-    setPrincipal(name){authLabel=name;},
+    setPrincipal(name,id=SCOPE_B){authLabel=name;namespace=id;binding={};},
     changeWorkspace(p){fakeWorkspaces=[{name:'Other fixture project',uri:uri(p)}];workspaceChange.fire({});},
     closePreview(doc){doc.isClosed=true;closeDocs.fire(doc);},
     async start(id,retain=false){
-      if(!retain){if(id===undefined)memento.delete(MARKER);else memento.set(MARKER,id);}
+      if(!retain){if(id===undefined)memento.delete(MARKER(namespace));else memento.set(MARKER(namespace),id);}
       const w=mockView(),child=new Controller(context,sdk,{
-        bin,account,threadBook:book(),
+        bin,account,threadBookFactory:directory=>book(directory),
         bridge:{
           Bridge:class extends bridge.Bridge{
             async request(op,args){
@@ -187,8 +194,7 @@ async function withFixture(run,{pairs=DEFAULT_PAIRS}={}){
       assert(states.every(m=>compact(m)<=STATE_LIMIT),'each sidebar frame must stay in the ordinary bounded window');
       return JSON.stringify(states);
     },
-    expectLocalOnly(before){
-      assert.equal(f.accountTouches,before,'history must not start account work');
+    expectLocalOnly(){
       assert.equal(f.credentialTouches,0);
       assert.deepEqual(f.commands,[]);
     },
@@ -305,10 +311,10 @@ function parts(items){
 }
 function number(entry){return Number(nameOf(entry).match(/#(\d+)$/)?.[1]);}
 
-test('signed-out history is opt-in and Unicode search pages only when asked',async()=>{
+test('private history is opt-in and Unicode search pages only when asked',async()=>{
   await withFixture(async f=>{
-    const w=await f.start();const initialAccount=f.accountTouches;
-    assert.equal(w.state().auth.status,'signedOut');
+    const w=await f.start();
+    assert.equal(w.state().auth.status,'signedIn');
     assert.deepEqual(f.stored,[],'ordinary unopened history does not start native scans');
     assert.equal(f.scopeWatchers,0);
     assert.strictEqual(await f.c.switchThread(f.a.id),true);
@@ -387,7 +393,7 @@ test('signed-out history is opt-in and Unicode search pages only when asked',asy
     assert(!appears(f.boundedState(),PRIVATE_OLD));
     assert(!appears(f.boundedState(),PRIVATE_OTHER));
     assert(!appearSearchOps(f.boundedState()),'no search query or older content in the sidebar');
-    f.expectLocalOnly(initialAccount);
+    f.expectLocalOnly();
     await f.checkPrompt();
   },{pairs:DEEP_PAIRS});
 });
@@ -397,8 +403,7 @@ function appearSearchOps(sidebar){return appears(sidebar,QUERY)||appears(sidebar
 test('explicit export writes ordered JSONL for only the current named thread',async()=>{
   await withFixture(async f=>{
     const w=await f.start(f.a.id);
-    const start=f.accountTouches;
-    assert.equal(w.state().auth.status,'signedOut');
+    assert.equal(w.state().auth.status,'signedIn');
     await f.clearObservations();
     f.menuMode='export';
     const save=deferred(),consent=deferred();
@@ -447,14 +452,14 @@ test('explicit export writes ordered JSONL for only the current named thread',as
     assert(!appears(f.boundedState(),PRIVATE_OLD));
     assert(!appears(f.boundedState(),PRIVATE_OTHER));
     assert.equal(f.previews.length,0,'export is not automatically opened');
-    f.expectLocalOnly(start);
+    f.expectLocalOnly();
     await f.checkPrompt();
   },{pairs:DEEP_PAIRS});
 });
 
 test('cancel, mismatched thread, existing destination, outside and untrusted scope do not write or read a transcript',async()=>{
   await withFixture(async f=>{
-    const w=await f.start(f.a.id), start=f.accountTouches;
+    await f.start(f.a.id);const w=f.w;
     await f.clearObservations();
     w.send({type:'threadHistory',threadId:f.b.id});await wait(18);
     await f.c.historyAction('search',f.b.id);
@@ -491,7 +496,7 @@ test('cancel, mismatched thread, existing destination, outside and untrusted sco
     await missing(f.outputs.foreign);
     await missing(f.outputs.badExtension);
     assert.equal(await temporaryFile(f.outputs.existing),'original synthetic destination bytes\n');
-    f.expectLocalOnly(start);
+    f.expectLocalOnly();
   });
 });
 
@@ -542,28 +547,33 @@ test('a thread revision change between export pages leaves no partial published 
   },{pairs:DEEP_PAIRS});
 });
 
-test('workspace-local named history is independent of the mock SleepyAI identity',async()=>{
+test('an active private namespace owns the named history even with identical display names',async()=>{
   await withFixture(async f=>{
     const w=await f.start(f.a.id);
-    assert.equal(w.state().auth.status,'signedOut');
+    assert.equal(w.state().auth.status,'signedIn');
+    const firstLabel=w.state().auth.label;
     f.pickInner=items=>parts(items).results[0];
     await f.c.historyAction('search',f.a.id);
     assert.equal(f.previews.length,1);
     assert(f.previews[0].text.includes(OLD_NAME));
-    w.close();
-    f.setPrincipal('A different synthetic account');
-    const second=await f.start(f.a.id,true);
-    assert.equal(second.state().auth.label,'A different synthetic account');
-    assert.equal(second.state().threadId,f.a.id);
+    w.close();f.c.dispose();
+
+    f.setPrincipal(firstLabel,SCOPE_B);
+    const second=await f.start(undefined,true);
+    assert.equal(second.state().auth.label,firstLabel);
+    assert.equal(second.state().threadId,0);
+    assert.deepEqual(second.state().entries,[]);
     await f.clearObservations();
     await f.c.historyAction('search',f.a.id);
-    assert.equal(f.previews.length,2);
-    assert.equal(f.previews[0].text,f.previews[1].text,'same physical workspace owns these saved messages');
-    assert(f.historyCalls().every(x=>x.fields.id===f.a.id));
-    assert(!JSON.stringify(f.previews.map(v=>v.text)).includes(PRIVATE_OTHER));
+    await f.c.historyAction('export',f.a.id);
+    assert.equal(f.previews.length,1,'same account label must not expose the previous scope');
+    assert.deepEqual(f.historyCalls(),[]);
+    assert(f.stored.every(x=>x.root!==vaultPath(f.storage,SCOPE_A)));
     assert.equal(f.credentialTouches,0);
   });
 });
+function vaultPath(root,id){return path.join(root,'sleepycoderust-private-v1',id);}
+
 test('cancelled pagination and cancelled export never read another history page',async()=>{
   await withFixture(async f=>{
     await f.start(f.a.id);
