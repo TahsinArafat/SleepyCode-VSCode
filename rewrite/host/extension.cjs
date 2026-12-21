@@ -29,6 +29,7 @@ class Controller {
     this.store=new Store(context.storageUri?.fsPath);
     this.previewTexts=new Map();
   }
+  refs(){if(!this.fileRefs)this.fileRefs=new (require('./file-controls.cjs').FileControls)(this);return this.fileRefs;}
   book(){
     if(!this.threadBook){
       const {ThreadBook}=require('./threads.cjs');
@@ -97,8 +98,8 @@ class Controller {
     if(this.job||this.applying||this.attaching||this.clearing||this._disposed)return false;
     if(id===(this.named?.id||0)&&!this.failedRestore)return true;
     const unknownDraft=await this.checkDraft();if(this._disposed||this.job)return false;
-    if(unknownDraft||this.draft||this.selection||this.proposal){
-      const yes=await this.v.window.showWarningMessage('Switch conversations and discard this unsent draft, attached selection or unaccepted edit?',{modal:true},'Switch conversation');
+    if(unknownDraft||this.draft||this.selection||this.proposal||this.fileRefs?.summary()){
+      const yes=await this.v.window.showWarningMessage('Switch conversations and discard this unsent draft, attached context or unaccepted edit?',{modal:true},'Switch conversation');
       if(yes!=='Switch conversation'||this._disposed||this.job)return false;
     }
     if(id===0&&this.store.running)await this.store.running;
@@ -109,7 +110,7 @@ class Controller {
     let remembered=!!this.c.workspaceState;
     try{await this.c.workspaceState?.update('sleepycoderust.activeThread.v1',target||undefined);}catch{remembered=false;}
     if(this._disposed||this.job)return false;
-    this.killCore();this.closePeek?.();this.closePeek=null;this.proposal=null;this.selection=null;this.draft='';
+    this.fileRefs?.clear();this.killCore();this.closePeek?.();this.closePeek=null;this.proposal=null;this.selection=null;this.draft='';
     this.rev=(this.rev||0)+1;this.error='';this.notice=id===0?'Switched to workspace chat.':'Switched to local thread: '+r.thread.name;
     if(id===0){this.named=undefined;this.failedRestore=false;this.setState(r.state);}else this.setThread(r);
     if(!remembered)this.notice+=' The next-start choice could not be saved.';
@@ -167,10 +168,11 @@ class Controller {
     const result=await this.archive().clear();this.notice=result?.cleared?'Local archive cleared.':(require('./archive.cjs').reasonText[result?.reason]||'The archive could not be cleared. No deletion was confirmed.');this.post();
   }
   post(extra={}){
+    this.fileRefs?.invalidate();
     if(!this.view||this._disposed)return;
     if(this.posting){this.nextPost={...(this.nextPost||{}),...extra};return;}
     this.posting=true;
-    const state={type:'state',auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
+    const state={type:'state',fileContext:this.fileRefs?.summary()||null,auth:this.accountInstance?.snapshot()||{status:'signedOut',method:'account'},...this.base,threadId:this.named?.id||0,threadName:this.named?.name||'',busy:!!this.job,draftContext:this.selection?.label||'',canApply:!!this.proposal,
       streamId:this.job?.id||'',partial:this.job?.partial||'',proposalId:this.proposal?.id||'',notice:this.notice||'',error:this.error||'',...extra};
     const view=this.view;
     Promise.resolve(view.webview.postMessage(state)).catch(()=>{}).finally(()=>this.afterPost());
@@ -211,7 +213,7 @@ class Controller {
     try{
       await this.load();const answer=await this.v.window.showWarningMessage(this.named?'Clear all saved messages from “'+this.named.name+'”? Its name and other threads are kept.':'Clear this workspace’s Rust-preview conversation? Your old SleepyCode history is not affected.',{modal:true},'Clear conversation');
       if(answer!=='Clear conversation'||this._disposed)return;await this.load();
-      this.cancel('');this.selection=null;
+      this.cancel('');this.selection=null;this.fileRefs?.clear();
       if(this.named){
         if(this.failedRestore){this.error='This named thread is unavailable. Choose another conversation.';this.post();return;}
         try{this.setThread(await this.book().call('clear',{id:this.named.id,revision:this.named.revision}));}
@@ -221,7 +223,7 @@ class Controller {
     }finally{this.clearing=false;}
   }
   async attach(){
-    if(this.job||this.attaching||this.choosing)return;this.attaching=true;const startingId=this.named?.id||0;
+    if(this.job||this.attaching||this.choosing||this.clearing||this.applying)return;this.attaching=true;const startingId=this.named?.id||0;
     try{
       const snapshot=selectionOf(this.v);
       if(this.selection){
@@ -231,13 +233,22 @@ class Controller {
         if(answer==='Remove attachment'){this.selection=null;this.notice='Attachment removed.';this.post();return;}
       }
       if(!snapshot){this.notice='Select up to 16 KiB of code in a trusted workspace file, then use Attach selection. Hidden files and key files are excluded.';this.post();return;}
+      if(this.fileRefs?.summary()){
+        const answer=await this.v.window.showWarningMessage('Replace the reviewed files with this editable selection?',{modal:true},'Use selection instead');
+        if(answer!=='Use selection instead'||this.job||this._disposed||startingId!==(this.named?.id||0)||!isCurrent(this.v,snapshot))return;
+        this.fileRefs.clear();
+      }
       this.selection=snapshot;this.notice='This selection will be sent to SleepyAI only if you press Send.';this.error='';this.post();
     }finally{this.attaching=false;}
   }
-  async send(text,expectedId=this.named?.id||0){
-    if(this.job||this.choosing||this.clearing||this._disposed)return;
+  async send(text,expectedId=this.named?.id||0,fileId=undefined){
+    if(this.job||this.attaching||this.applying||this.choosing||this.clearing||this._disposed)return;
     if(!this.v.workspace.isTrusted){this.error='Trust this workspace before sending a model request.';this.post();return;}
     if(typeof text!=='string'||!text.trim()||text.length>LIMIT||Buffer.byteLength(text)>LIMIT){this.error='Messages must be between 1 byte and 16 KiB.';this.post();return;}
+    const fs=this.fileRefs,ref=fileId===undefined?null:fs?.take(fileId);
+    if((fileId!==undefined&&!ref)||(fileId===undefined&&!!fs?.summary())){
+      this.error='The displayed file attachment changed. Review it before sending; no message was sent.';this.post();return;
+    }
     this.error='';this.notice='';this.proposal=null;
     const job={abort:new AbortController(),id:crypto.randomUUID()};this.job=job;this.post();
     const current=()=>this.job===job&&!this._disposed;
@@ -258,6 +269,10 @@ class Controller {
         }
         job.namedBefore=this.base;job.namedMeta={id:prior.id,revision:prior.revision};job.text=text;
       }
+      if(ref){
+        const still=await fs.recheck(ref,job.abort.signal);if(!current())return;
+        if(!still){fs.clear();this.error='An attached file, account or model changed. Review the files again; no message was sent.';return;}
+      }
       let credentials;
       try{credentials=await this.account().credentials();}
       catch(e){
@@ -270,12 +285,21 @@ class Controller {
       if(auth?.status!=='signedIn'||auth.model!==model||!validModel(model)||typeof key!=='string'||key.length<4||key.length>8192){
         this.error='Choose an available chat model from your signed-in SleepyAI account.';return;
       }
+      if(ref&&!fs.matches(ref)){this.error='The account or model changed. Review the files again; nothing was sent.';return;}
       job.authorized=true;
       if(this.selection&&!isCurrent(this.v,this.selection)){
         this.selection=null;this.error='Your selection changed. Reattach the current text before sending.';return;
       }
       const selected=this.selection;const worker=await this.boot();if(!current())return;
-      const begin=await worker.request('begin',{text,context:selected?.text||''});if(!current())return;
+      if(ref&&!fs.matches(ref)){this.error='File review changed. Nothing was sent.';return;}
+      const begin=await worker.request('begin',ref?{text,read_only_context:ref.snapshot.text}:{text,context:selected?.text||''});if(!current())return;
+      if(ref){
+        // Entitlement lookup happens asynchronously and may take seconds. Revalidate
+        // again now so a save during that wait does not send even the older snapshot.
+        const still=await fs.recheck(ref,job.abort.signal);if(!current())return;
+        if(!still){fs.clear();this.killCore();this.error='An attached file or destination changed while preparing the request. Nothing was sent.';return;}
+        fs.clear();
+      }
       job.turn=begin.turn;if(this.draft===text)this.draft='';this.setState(begin.state);this.selection=null;this.persist();this.appendArchive('user',text);this.post();
       const b=this.deps.bridge||require('./bridge.cjs');
       const reply=await b.inference(this.deps.bin||b.executable(this.c.extensionPath),
@@ -339,7 +363,7 @@ class Controller {
       const p=this.draftCheck;if(!p||p.view!==view||p.nonce!==m.nonce||p.id!==m.threadId)return;
       if(m.hasUnsent===true){p.finish(true);return;}
       if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT){this.draft=m.text;p.finish(false);}
-    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
+    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId,m.fileId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachFiles:()=>this.refs().choose(),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
       if(!['ready','signIn','cancelSignIn','reopenSignIn','selectModel','account','threads'].includes(m.type)){
@@ -348,11 +372,14 @@ class Controller {
       }
       Promise.resolve(handlers[m.type](m)).catch(()=>{this.error='This action did not complete.';this.post();});
     }),view.onDidDispose(()=>{if(this.view===view){
-      this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
+      this.fileRefs?.clear();this.view=null;this.proposal=null;this.selection=null;const listeners=this.viewsCleanup;this.viewsCleanup=[];
       for(const d of listeners)d.dispose();
     }}));
+    if(typeof view.onDidChangeVisibility==='function')this.viewsCleanup.push(view.onDidChangeVisibility(()=>{
+      if(this.view===view&&view.visible===false){this.fileRefs?.clear();this.post();}
+    }));
   }
-  dispose(){this._disposed=true;this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.fileRefs?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
@@ -362,7 +389,7 @@ function activate(c) {
   for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow'])reg(id,()=>h.accountAction('account'));
   for(const action of ['signIn','signOut','selectModel'])reg('sleepycoderust.'+action,()=>h.accountAction(action));
   reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
-  reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());
+  reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());reg('sleepycoderust.attachFiles',()=>h.refs().choose());
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }

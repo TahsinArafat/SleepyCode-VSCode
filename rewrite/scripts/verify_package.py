@@ -26,7 +26,7 @@ def main():
         label=json.loads(z.read('extension/rewrite/bin/platform.json'))['target']
         assert ident.attrib['TargetPlatform']==label and ident.attrib['Version']==p['version']
         assert p['contributes']['views']['sleepycoderust'][0]['id']=='sleepycoderust.chat'
-        assert {'extension/rewrite/host/account.cjs','extension/rewrite/host/threads.cjs','extension/rewrite/qa/ACCOUNT-JOURNEY.md'} <= set(ns)
+        assert {'extension/rewrite/host/account.cjs','extension/rewrite/host/threads.cjs','extension/rewrite/host/attachments.cjs','extension/rewrite/host/file-controls.cjs','extension/rewrite/qa/ACCOUNT-JOURNEY.md','extension/rewrite/qa/ATTACHMENTS-JOURNEY.md'} <= set(ns)
         cmd={x['command']:x['title'] for x in p['contributes']['commands']}
         assert 'API Key' not in cmd['sleepycoderust.signIn'] and 'Sign in with SleepyAI' in cmd['sleepycoderust.signIn']
         assert {'sleepycoderust.signOut','sleepycoderust.selectModel'} <= cmd.keys()

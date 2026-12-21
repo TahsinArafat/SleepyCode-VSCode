@@ -116,6 +116,7 @@ function clockDelay(ms,signal) {
 class Account {
   #v; #c; #transport; #now; #delay; #change;
   #life = new AbortController();
+  #binding=Object.freeze({});
   #disposed = false;
   #status = 'signedOut';
   #detail;
@@ -144,7 +145,7 @@ class Account {
   #current(s) { return !this.#disposed && s===this.#life && !s.signal.aborted; }
   #check(s) { if(!this.#current(s))throw rejected('changed'); }
   #newLife() {
-    this.#life.abort();this.#life=new AbortController();
+    this.#binding=Object.freeze({});this.#life.abort();this.#life=new AbortController();
     this.#refresh=undefined;this.#rotation=undefined;this.#catalog=undefined;
     return this.#life;
   }
@@ -153,6 +154,8 @@ class Account {
     if(this.#disposed)return;
     try{Promise.resolve(this.#change?.()).catch(()=>{});}catch{}
   }
+  // Opaque process-local identity only; never contains a token, name, or persisted account ID.
+  binding(){return !this.#disposed&&this.#status==='signedIn'&&this.#session?this.#binding:undefined;}
   snapshot() {
     const out={status:this.#status,method:'account'};
     const p=this.#session,f=this.#flow;
@@ -175,7 +178,7 @@ class Account {
     }catch{throw rejected('storage');}
   }
   #adopt(raw,detail) {
-    this.#raw=raw;this.#known=true;this.#lastWrite=undefined;this.#session=decode(raw)||undefined;
+    this.#binding=Object.freeze({});this.#raw=raw;this.#known=true;this.#lastWrite=undefined;this.#session=decode(raw)||undefined;
     if(this.#session)this.#set('signedIn',detail||(this.#session.model?undefined:'Choose a model before sending.'));
     else if(raw!==undefined)this.#set('unavailable','The saved SleepyAI account could not be read. Sign out of this extension, then sign in again.');
     else this.#set('signedOut',detail);

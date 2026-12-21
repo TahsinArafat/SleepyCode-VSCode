@@ -349,3 +349,15 @@ test('secrets that become unreadable during sign-out yield an honest unavailable
   assert.equal(f.record,undefined);
   noSurfaceLeak(f);
 });
+
+test('file-review bindings are opaque, survive same-account token renewal, and cannot cross account replacement',async t=>{
+  const f=fixture(t,{hint:true,saved:packed({expiresAt:WHEN+1000})});
+  assert.equal(f.a.binding(),undefined);await f.a.ready();
+  const original=f.a.binding();assert(original&&Object.isFrozen(original));assert.deepEqual(Object.getOwnPropertyNames(original),[]);
+  assert.equal(await f.a.credentials().then(x=>x.apiKey),NEW_ACCESS);assert.equal(f.a.binding(),original);
+  f.record=packed({accessToken:'fixture-different-access',refreshToken:'fixture-different-refresh',label:'other@example.invalid'});
+  await rejectCode(f.a.credentials(),'changed');
+  const changed=f.a.binding();assert(changed);assert.notEqual(changed,original);
+  assert.equal(JSON.stringify(f.a.snapshot()).includes('binding'),false);
+  await f.a.signOut();assert.equal(f.a.binding(),undefined);
+});

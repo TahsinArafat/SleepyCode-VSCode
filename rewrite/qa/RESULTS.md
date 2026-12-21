@@ -55,3 +55,7 @@ The final rebuilt local 0.13.0 arm64 binary (SHA-256 6ac73ab7d8bb14e59caad4e15ab
 ### 0.13 account-first startup
 
 The actual host module, with the editor SDK mocked and Node permitted only to read the isolated source, opened the first-time sign-in shell with a single **244-byte** state frame (6,584-byte HTML shell). The account and active thread were absent: **zero** native launches, credential reads, provider requests, writes or file watchers. This replaces the older 0.12 shell figures *for this revision*; it is not an Electron-wide RAM or signed-in latency benchmark. On a previously signed-in profile an intentional restore reads only this preview's saved account and local conversation. Credential rotation and model catalog requests are exercised separately on explicit account use; see [account journey](ACCOUNT-JOURNEY.md).
+
+### 0.14 reviewed attachments
+
+On macOS arm64, the source checkpoint passed the [reviewed-file integration journey](ATTACHMENTS-JOURNEY.md) with a real Rust session process, a fake editor and no external provider. The first-time welcome shell produced **one 263-byte** state message and no workspace scan, native process, credential read, provider call, watcher or write. The source preview is 7,119 bytes of shell HTML. This is a local protocol/startup check, not end-to-end editor memory or latency. The verified 0.13 package has not been replaced.
