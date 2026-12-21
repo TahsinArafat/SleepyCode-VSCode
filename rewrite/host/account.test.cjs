@@ -6,6 +6,9 @@ const assert=require('node:assert/strict');
 const {Account,AccountError}=require('./account.cjs');
 const SECRET='sleepycoderust.sleepyai.account.v1';
 const HINT='sleepycoderust.sleepyai.hasAccount.v1';
+const VAULT_A='a1b2c3d4-1111-4222-8333-b1c2d3e4f567';
+const VAULT_B='b1c2d3e4-2222-4333-9444-a2b3c4d5e678';
+const UUID_V4=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const DEVICE='01234567-89ab-4cde-8f01-23456789abcd';
 const CODE='QA-83BN6';
 const ACCESS='fixture-access-first-private';
@@ -23,6 +26,7 @@ const FIXED={
 const packed=(changes={})=>JSON.stringify({
   v:1,accessToken:ACCESS,refreshToken:REFRESH,expiresAt:WHEN+60_000,label:'fixture@example.invalid',plan:'Fixture Demo',model:'preview/chat',...changes,
 });
+const packedScoped=(vaultId,changes={})=>packed({v:2,vaultId,...changes});
 const wireError=code=>Object.assign(new Error('DO NOT ECHO '+ACCESS+' '+REFRESH+' https://enigma.invalid/private'),{code});
 function deferred(){
   let resolve,reject;
@@ -36,6 +40,10 @@ async function until(fn) {
 function fixture(t,opts={}) {
   let f={time:WHEN,record:opts.saved,reads:[],writes:[],deletes:[],events:[],wire:[],picks:[],browser:[],waits:[],memento:[],hooks:{...opts.hooks}};
   const m=new Map(opts.hint===undefined?[]:[[HINT,opts.hint]]);
+  const events=new Set();
+  f.vaultEvents=[];f.warnings=[];f.observers=events;
+  f.change=key=>{for(const fn of [...events])fn({key});};
+  f.replace=raw=>{f.record=raw;f.change(SECRET);};
   assert.ok(!opts.saved||typeof opts.saved==='string');
   const v={
     Uri:{parse:(s,strict)=>{assert.equal(strict,true);return {toString:()=>s};}},
@@ -43,6 +51,9 @@ function fixture(t,opts={}) {
     window:{showQuickPick:async(items,options)=>{
       f.picks.push({items,options});
       return f.hooks.pick?f.hooks.pick(items,options):items.find(x=>x.id==='preview/chat');
+    },showWarningMessage:async(...args)=>{
+      f.warnings.push(args);
+      return f.hooks.warn?f.hooks.warn(...args):undefined;
     }},
   };
   const context={
@@ -51,19 +62,20 @@ function fixture(t,opts={}) {
       update:async(k,val)=>{f.memento.push(['update',k,val]);if(val===undefined)m.delete(k);else m.set(k,val);},
     },
     secrets:{
+      ...(opts.noObservation?{}:{onDidChange(fn){events.add(fn);return{dispose:()=>events.delete(fn)};}}),
       get:async k=>{
         f.reads.push(k);assert.equal(k,SECRET);
         return f.hooks.get?f.hooks.get():f.record;
       },
       store:async(k,val)=>{
         assert.equal(k,SECRET);f.writes.push({k,val});
-        if(f.hooks.store)await f.hooks.store(val);
-        f.record=val;
+        if(f.hooks.store&&await f.hooks.store(val)===false)return;
+        f.replace(val);
       },
       delete:async k=>{
         assert.equal(k,SECRET);f.deletes.push(k);
         if(f.hooks.delete)await f.hooks.delete();
-        f.record=undefined;
+        f.replace(undefined);
       },
     },
   };
@@ -81,14 +93,14 @@ function fixture(t,opts={}) {
       assert.deepEqual(Object.keys(args),expected[op]);
       return (f.hooks[op]||FIXED[op])(args,signal);
     },
-    onChange:(...args)=>{assert.equal(args.length,0);f.events.push(a.snapshot());}
+    onChange:(...args)=>{assert.equal(args.length,0);f.events.push(a.snapshot());f.vaultEvents.push(a.historyScope());}
   });
   t.after(()=>a.dispose());
   f.a=a;f.m=m;return f;
 }
 function codes(f){return f.wire.map(x=>x.op);}
 function noSurfaceLeak(f,expected=[DEVICE,ACCESS,REFRESH,NEW_ACCESS,NEW_REFRESH]){
-  const text=JSON.stringify([f.events,f.a.snapshot(),f.picks,f.browser,f.memento]);
+  const text=JSON.stringify([f.events,f.a.snapshot(),f.picks,f.browser,f.memento,f.warnings]);
   for(const secret of expected)assert.ok(!text.includes(secret),'secret escaped a private channel');
 }
 async function rejectCode(p,code){
@@ -129,7 +141,9 @@ test('official device flow opens only canonical URL, persists pair together, and
   assert.ok(f.events.some(s=>s.userCode===CODE&&s.canReopen));
   assert.equal(f.writes.length,1);
   const stored=JSON.parse(f.writes[0].val);
-  assert.deepEqual(stored,{v:1,accessToken:ACCESS,refreshToken:REFRESH,expiresAt:WHEN+3_605_000});
+  const vault=f.a.historyScope();
+  assert.match(vault,UUID_V4);
+  assert.deepEqual(stored,{v:2,accessToken:ACCESS,refreshToken:REFRESH,expiresAt:WHEN+3_605_000,vaultId:vault});
   assert.equal(f.m.get(HINT),true);
   await rejectCode(f.a.credentials(),'no_model');
   assert.deepEqual(codes(f),['start','poll']);
@@ -360,4 +374,193 @@ test('file-review bindings are opaque, survive same-account token renewal, and c
   const changed=f.a.binding();assert(changed);assert.notEqual(changed,original);
   assert.equal(JSON.stringify(f.a.snapshot()).includes('binding'),false);
   await f.a.signOut();assert.equal(f.a.binding(),undefined);
+});
+
+test('valid legacy auth can restore and rotate but never opens or assigns a history vault',async t=>{
+  const f=fixture(t,{hint:true,saved:packed({expiresAt:WHEN-1})});
+  assert.equal(f.a.historyScope(),undefined);
+  await f.a.ready();
+  assert.equal(f.a.snapshot().status,'signedIn');assert.equal(f.a.historyScope(),undefined);
+  assert.deepEqual(codes(f),[]);
+  assert.deepEqual(await f.a.credentials(),{apiKey:NEW_ACCESS,model:'preview/chat'});
+  assert.equal(JSON.parse(f.record).v,1);
+  assert.equal(JSON.parse(f.record).vaultId,undefined);
+  assert.equal(f.a.historyScope(),undefined);
+  assert.ok(f.vaultEvents.every(x=>x===undefined));
+});
+test('fresh device grant waits for exact durability and ignores a vault field supplied by the provider',async t=>{
+  const pending=laterGet();
+  const f=fixture(t,{hooks:{poll:()=>({...FIXED.poll(),vaultId:VAULT_A})}});
+  f.hooks.get=()=>{
+    if(f.record&&!pending.entered){pending.entered=true;return pending.promise;}
+    return f.record;
+  };
+  const login=f.a.signIn();
+  await until(()=>pending.entered);
+  assert.equal(f.a.historyScope(),undefined);
+  assert.equal(f.a.snapshot().status,'signingIn');
+  pending.resolve(f.record);
+  assert.equal(await login,true);
+  const scope=f.a.historyScope();
+  assert.match(scope,UUID_V4);assert.notEqual(scope,VAULT_A);
+  assert.equal(JSON.parse(f.record).vaultId,scope);
+  assert.equal(f.writes.length,1);
+  assert.ok(f.wire.every(call=>!JSON.stringify(call.args).includes(scope)));
+  noSurfaceLeak(f,[DEVICE,ACCESS,REFRESH,scope,VAULT_A]);
+});
+function laterGet(){return {...deferred(),entered:false};}
+test('one exact saved v2 session in another fresh host restores the same local scope; fresh same-email grants do not',async t=>{
+  const f=fixture(t);assert.equal(await f.a.signIn(),true);
+  const first=f.a.historyScope(),saved=f.record;
+  const reopened=fixture(t,{hint:true,saved});
+  assert.equal(reopened.a.historyScope(),undefined);
+  await reopened.a.ready();
+  assert.equal(reopened.a.historyScope(),first);
+  assert.deepEqual(reopened.reads,[SECRET]);
+  assert.deepEqual(codes(reopened),[]);
+  assert.equal(await f.a.signOut(),true);assert.equal(f.a.historyScope(),undefined);
+  assert.equal(await f.a.signIn(),true);
+  const newer=f.a.historyScope();
+  assert.match(first,UUID_V4);assert.match(newer,UUID_V4);assert.notEqual(newer,first);
+  assert.equal(JSON.parse(saved).label,JSON.parse(f.record).label);
+  assert.equal(JSON.parse(saved).accessToken,JSON.parse(f.record).accessToken);
+  noSurfaceLeak(f,[ACCESS,REFRESH,first,newer]);
+});
+test('same-grant local token renewal and model selection preserve the durable UUID and opaque binding',async t=>{
+  const f=fixture(t,{hint:true,saved:packedScoped(VAULT_A,{expiresAt:WHEN+1000})});
+  await f.a.ready();assert.equal(f.a.historyScope(),VAULT_A);
+  const binding=f.a.binding();
+  assert.deepEqual(await f.a.credentials(),{apiKey:NEW_ACCESS,model:'preview/chat'});
+  assert.equal(JSON.parse(f.record).vaultId,VAULT_A);
+  assert.equal(JSON.parse(f.record).v,2);assert.equal(f.a.historyScope(),VAULT_A);assert.equal(f.a.binding(),binding);
+  assert.equal(await f.a.selectModel(),true);
+  assert.equal(f.a.historyScope(),VAULT_A);assert.equal(f.a.binding(),binding);
+  assert.ok(f.wire.every(call=>!JSON.stringify(call.args).includes(VAULT_A)));
+  noSurfaceLeak(f,[ACCESS,REFRESH,NEW_ACCESS,NEW_REFRESH,VAULT_A]);
+});
+test('malformed shared credentials and failed/no-op persistence cannot expose any UUID',async t=>{
+  for(const invalidRecord of [
+    packedScoped(undefined),packedScoped(VAULT_A.toUpperCase()),packedScoped(VAULT_A+'\n'),
+    packedScoped(VAULT_A.replace('-4222-','-5222-')),
+    packedScoped(VAULT_A.replace('-8333-','-7333-')),
+    packed({vaultId:VAULT_A}),
+  ]){
+    const f=fixture(t,{hint:true,saved:invalidRecord});
+    await f.a.ready();assert.equal(f.a.historyScope(),undefined);
+    assert.equal(f.a.snapshot().status,'unavailable');
+    assert.deepEqual(codes(f),[]);
+    noSurfaceLeak(f,[VAULT_A]);
+  }
+  const g=fixture(t,{hooks:{store:()=>false}});
+  assert.equal(await g.a.signIn(),false,'a resolved no-op store is not durable evidence');
+  assert.equal(g.record,undefined);assert.equal(g.a.historyScope(),undefined);
+  assert.equal(g.a.snapshot().status,'unavailable');
+  const h=fixture(t,{noObservation:true});
+  assert.equal(await h.a.signIn(),true);
+  assert.match(JSON.parse(h.record).vaultId,UUID_V4);
+  assert.equal(h.a.historyScope(),undefined,'no live vault if fresh secret changes cannot be observed');
+});
+test('same-vault foreign rotation temporarily hides scope and revalidates it with a new operation binding',async t=>{
+  const f=fixture(t,{hint:true,saved:packedScoped(VAULT_A)});
+  await f.a.ready();const original=f.a.binding();
+  const calls=f.reads.length;
+  f.change('unrelated.secret');await new Promise(r=>setImmediate(r));
+  assert.equal(f.reads.length,calls);assert.equal(f.a.historyScope(),VAULT_A);
+  f.replace(packedScoped(VAULT_A,{accessToken:NEW_ACCESS,refreshToken:NEW_REFRESH}));
+  assert.equal(f.a.historyScope(),undefined,'observed replacement locks before its async reread');
+  await until(()=>f.a.historyScope()===VAULT_A);
+  assert.notEqual(f.a.binding(),original);
+  assert.deepEqual(codes(f),[],'revalidating SecretStorage is not a provider call');
+  assert.ok(f.vaultEvents.includes(undefined));
+  f.a.dispose();assert.equal(f.a.historyScope(),undefined);assert.equal(f.observers.size,0);
+  const before=f.reads.length;
+  f.replace(packedScoped(VAULT_B));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(f.reads.length,before);
+});
+test('foreign new vault cannot reopen history from an older operation despite the same email',async t=>{
+  const f=fixture(t,{hint:true,saved:packedScoped(VAULT_A)});
+  await f.a.ready();assert.equal(f.a.historyScope(),VAULT_A);
+  const old=f.a.binding();
+  f.replace(packedScoped(VAULT_B,{accessToken:NEW_ACCESS,refreshToken:NEW_REFRESH}));
+  assert.equal(f.a.historyScope(),undefined);
+  await until(()=>f.a.binding()&&f.a.binding()!==old);
+  assert.equal(f.a.snapshot().status,'signedIn','temporary chat remains possible with the checked replacement');
+  assert.equal(f.a.historyScope(),undefined);
+  assert.deepEqual(await f.a.credentials(),{apiKey:NEW_ACCESS,model:'preview/chat'});
+  assert.equal(f.a.historyScope(),undefined,'an ordinary send must not switch private history namespace');
+  f.hooks.pick=items=>items.find(x=>x.id==='retry');
+  assert.equal(await f.a.menu(),true,'an explicit reconnect can validate the saved grant independently');
+  assert.equal(f.a.historyScope(),VAULT_B);
+  noSurfaceLeak(f,[VAULT_A,VAULT_B,ACCESS,REFRESH,NEW_ACCESS,NEW_REFRESH]);
+});
+test('no saved field can echo its vault identifier through account/model display',async t=>{
+  const f=fixture(t,{hint:true,saved:packedScoped(VAULT_A,{label:'echo '+VAULT_A,plan:VAULT_A.toUpperCase(),model:VAULT_A})});
+  await f.a.ready();
+  assert.equal(f.a.historyScope(),VAULT_A);
+  assert.equal(f.a.snapshot().model,undefined);assert.equal(f.a.snapshot().label,undefined);assert.equal(f.a.snapshot().plan,undefined);
+  f.hooks.models=()=>({models:[{id:'preview/chat',label:VAULT_A},{id:VAULT_A,label:'Possibly private'}]});
+  assert.equal(await f.a.selectModel(),true);
+  assert.deepEqual(f.picks[0].items.map(m=>[m.id,m.label]),[['preview/chat','preview/chat']]);
+  assert.equal(f.a.historyScope(),VAULT_A);
+  noSurfaceLeak(f,[VAULT_A,VAULT_A.toUpperCase()]);
+  assert.ok(f.wire.every(call=>!JSON.stringify(call.args).includes(VAULT_A)));
+});
+test('foreign secret change aborts an old refresh before it can persist or assign another vault',async t=>{
+  const pending=deferred(),f=fixture(t,{hint:true,saved:packedScoped(VAULT_A,{expiresAt:WHEN-1}),hooks:{refresh:()=>pending.promise}});
+  const c=f.a.credentials(),bad=rejectCode(c,'changed');
+  await until(()=>f.wire.some(x=>x.op==='refresh'));
+  const signal=f.wire.find(x=>x.op==='refresh').signal;
+  const foreign=packedScoped(VAULT_B,{accessToken:'new-window-private-access',refreshToken:'new-window-private-refresh'});
+  f.replace(foreign);
+  assert.equal(f.a.historyScope(),undefined);
+  await bad;
+  pending.resolve(FIXED.refresh());await new Promise(r=>setImmediate(r));
+  assert.ok(signal.aborted);assert.equal(f.record,foreign);assert.equal(f.writes.length,0);
+  assert.equal(f.deletes.length,0);assert.equal(f.a.historyScope(),undefined);
+  noSurfaceLeak(f,[VAULT_A,VAULT_B,'new-window-private-access','new-window-private-refresh']);
+});
+test('sign-out prompts warn to export first, cancel safely, and drop scope before SecretStorage finishes deleting',async t=>{
+  const f=fixture(t,{hint:true,saved:packedScoped(VAULT_A)});
+  await f.a.ready();
+  assert.equal(await f.a.confirmSignOut(),false);
+  assert.equal(f.a.historyScope(),VAULT_A);assert.deepEqual(f.deletes,[]);
+  f.hooks.pick=items=>items.find(x=>x.id==='out');
+  f.hooks.warn=()=> 'Cancel';
+  assert.equal(await f.a.menu(),false);
+  assert.equal(f.warnings.length,2);
+  assert.match(f.warnings[0][1].detail,/Export .* private named threads/i);
+  assert.match(f.warnings[0][1].detail,/fresh sign-in .* separate history/i);
+  const wait=deferred();f.hooks.delete=()=>wait.promise;
+  f.hooks.warn=()=> 'Sign out of this extension';
+  const leaving=f.a.confirmSignOut();
+  await until(()=>f.deletes.length===1);
+  assert.equal(f.a.historyScope(),undefined,'sign-out closes history before durable delete finishes');
+  wait.resolve();assert.equal(await leaving,true);
+  assert.equal(f.record,undefined);assert.equal(f.a.snapshot().status,'signedOut');
+  noSurfaceLeak(f,[VAULT_A,ACCESS,REFRESH]);
+  const prompts=f.warnings.length;
+  assert.equal(await f.a.confirmSignOut(),true,'already signed-out bypass is harmless');
+  assert.equal(f.warnings.length,prompts);
+});
+test('a late sign-out confirmation must not remove a different window’s replacement grant',async t=>{
+  const reply=deferred(),f=fixture(t,{hint:true,saved:packedScoped(VAULT_A),hooks:{warn:()=>reply.promise}});
+  await f.a.ready();
+  const leaving=f.a.confirmSignOut();
+  await until(()=>f.warnings.length===1);
+  const foreign=packedScoped(VAULT_B,{accessToken:NEW_ACCESS,refreshToken:NEW_REFRESH});
+  f.replace(foreign);
+  assert.equal(await leaving,false);
+  reply.resolve('Sign out of this extension');await new Promise(r=>setImmediate(r));
+  assert.equal(f.record,foreign);
+  assert.equal(f.deletes.length,0);
+  assert.equal(f.a.historyScope(),undefined);
+});
+
+test('already signed-out confirmation does not delete a grant that appeared in a different window',async t=>{
+  const f=fixture(t,{hint:false,saved:packedScoped(VAULT_B)});
+  await f.a.ready();assert.equal(f.a.snapshot().status,'signedOut');assert.equal(f.a.historyScope(),undefined);
+  assert.equal(await f.a.confirmSignOut(),true);
+  assert.equal(f.warnings.length,0);assert.equal(f.reads.length,0);assert.equal(f.deletes.length,0);
+  assert.equal(JSON.parse(f.record).vaultId,VAULT_B);
 });

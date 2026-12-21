@@ -3,6 +3,9 @@
 // module cannot fetch another origin, accept a token from a webview, or read the
 // legacy extension's credentials. Only an explicitly authorized device grant
 // or its rotation can create an account record.
+const {randomUUID}=require('node:crypto');
+// Keep the Rust extension's existing key for auth compatibility; only the
+// v2 payload grants a private history scope.
 const ACCOUNT_SECRET = 'sleepycoderust.sleepyai.account.v1';
 const ACCOUNT_HINT = 'sleepycoderust.sleepyai.hasAccount.v1';
 const VERIFY_PAGE = 'https://www.sleepyai.org/auth/device';
@@ -41,9 +44,11 @@ const validModel=s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9._/+@:\-]{0,127}
 const validCode=s=>typeof s==='string'&&/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{2}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{5}$/.test(s);
 const validDevice=s=>typeof s==='string'&&/^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/.test(s);
 const seconds=(n,max)=>Number.isSafeInteger(n)&&n>=1&&n<=max;
+const validVault=s=>typeof s==='string'&&s.length===36&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s);
 const safeModel=(s,p)=>validModel(s)&&!mentions(s,p)?s:undefined;
 function mentions(s,p) {
-  return !!(p?.accessToken&&s.includes(p.accessToken)||p?.refreshToken&&s.includes(p.refreshToken));
+  return !!(p?.accessToken&&s.includes(p.accessToken)||p?.refreshToken&&s.includes(p.refreshToken)
+    ||p?.vaultId&&s.toLowerCase().includes(p.vaultId));
 }
 function display(s,p,max=120) {
   if(typeof s!=='string'||s.length>max*2||mentions(s,p))return undefined;
@@ -65,7 +70,12 @@ function wireError(e) {
 }
 function makePair(raw,now,prior) {
   if(!raw||!validToken(raw.accessToken)||!validToken(raw.refreshToken)||!seconds(raw.expiresIn,ACCESS_MAX_SECONDS))throw invalid();
-  const p={v:1,accessToken:raw.accessToken,refreshToken:raw.refreshToken,expiresAt:now+raw.expiresIn*1000};
+  // A successful new device grant creates its own local vault; names, tokens,
+  // service response fields and earlier grants are never a vault identifier.
+  const vaultId=prior===undefined?randomUUID():prior.vaultId;
+  if(vaultId!==undefined&&!validVault(vaultId))throw invalid();
+  const p={v:vaultId?2:1,accessToken:raw.accessToken,refreshToken:raw.refreshToken,expiresAt:now+raw.expiresIn*1000};
+  if(vaultId)p.vaultId=vaultId;
   if(!Number.isSafeInteger(p.expiresAt))throw invalid();
   const label=display(raw.label,p)||display(prior?.label,p),plan=display(raw.plan,p,48)||display(prior?.plan,p,48);
   const model=safeModel(prior?.model,p);
@@ -76,9 +86,11 @@ function decode(raw) {
   if(typeof raw!=='string'||raw.length>MAX_SECRET||Buffer.byteLength(raw)>MAX_SECRET)return null;
   try{
     const p=JSON.parse(raw);
-    if(p?.v!==1||!validToken(p.accessToken)||!validToken(p.refreshToken)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<1)return null;
-    if(Object.keys(p).some(k=>!['v','accessToken','refreshToken','expiresAt','label','plan','model'].includes(k)))return null;
-    const out={v:1,accessToken:p.accessToken,refreshToken:p.refreshToken,expiresAt:p.expiresAt};
+    if(![1,2].includes(p?.v)||!validToken(p.accessToken)||!validToken(p.refreshToken)||!Number.isSafeInteger(p.expiresAt)||p.expiresAt<1)return null;
+    if(p.v===2?!validVault(p.vaultId):Object.hasOwn(p,'vaultId'))return null;
+    if(Object.keys(p).some(k=>!['v','accessToken','refreshToken','expiresAt','label','plan','model','vaultId'].includes(k)))return null;
+    const out={v:p.v,accessToken:p.accessToken,refreshToken:p.refreshToken,expiresAt:p.expiresAt};
+    if(p.v===2)out.vaultId=p.vaultId;
     const label=display(p.label,p),plan=display(p.plan,p,48),model=safeModel(p.model,p);
     if(label)out.label=label;if(plan)out.plan=plan;if(model)out.model=model;return out;
   }catch{return null;}
@@ -124,6 +136,13 @@ class Account {
   #raw;
   #known = false;
   #lastWrite;
+  #vaultAllowed;
+  #vaultEpoch = -1;
+  #secretEpoch = 0;
+  #observer;
+  #observing = false;
+  #observerQueued = false;
+  #writing;
   #queue = Promise.resolve();
   #ready;
   #flow;
@@ -133,6 +152,7 @@ class Account {
   #leaving;
   #picking = false;
   #menu = false;
+  #signOutPrompt = false;
 
   constructor(vscode,context,{wire,now=Date.now,delay=clockDelay,onChange}={}) {
     this.#v=vscode;this.#c=context;this.#transport=wire;this.#now=now;this.#delay=delay;this.#change=onChange;
@@ -145,17 +165,25 @@ class Account {
   #current(s) { return !this.#disposed && s===this.#life && !s.signal.aborted; }
   #check(s) { if(!this.#current(s))throw rejected('changed'); }
   #newLife() {
-    this.#binding=Object.freeze({});this.#life.abort();this.#life=new AbortController();
+    this.#binding=Object.freeze({});this.#vaultAllowed=undefined;this.#vaultEpoch=-1;
+    this.#life.abort();this.#life=new AbortController();
     this.#refresh=undefined;this.#rotation=undefined;this.#catalog=undefined;
     return this.#life;
   }
-  #set(status,detail) {
-    this.#status=status;this.#detail=detail;
+  #emit() {
     if(this.#disposed)return;
     try{Promise.resolve(this.#change?.()).catch(()=>{});}catch{}
   }
+  #set(status,detail) {this.#status=status;this.#detail=detail;this.#emit();}
   // Opaque process-local identity only; never contains a token, name, or persisted account ID.
   binding(){return !this.#disposed&&this.#status==='signedIn'&&this.#session?this.#binding:undefined;}
+  // Host-private: this is a durably observed local grant, not an email-derived
+  // ID or evidence of a remote server identity. Do not add it to snapshot().
+  historyScope() {
+    const id=this.#session?.vaultId;
+    return this.binding()&&this.#observing&&validVault(id)&&id===this.#vaultAllowed
+      &&this.#vaultEpoch===this.#secretEpoch?id:undefined;
+  }
   snapshot() {
     const out={status:this.#status,method:'account'};
     const p=this.#session,f=this.#flow;
@@ -177,39 +205,109 @@ class Account {
       return x;
     }catch{throw rejected('storage');}
   }
-  #adopt(raw,detail) {
+  async #readStable(s) {
+    // SecretStorage has no cross-window compare-and-swap. An observed change
+    // invalidates a read straddling that event, including a stale keychain result.
+    for(let i=0;i<3;i++){
+      this.#check(s);
+      const epoch=this.#secretEpoch,raw=await this.#read();
+      this.#check(s);
+      if(epoch===this.#secretEpoch)return {raw,epoch};
+    }
+    throw rejected('storage');
+  }
+  #requireEpoch(value) {
+    if(value.epoch!==this.#secretEpoch)throw rejected('storage');
+  }
+  #prove(value,notify=false) {
+    this.#requireEpoch(value);
+    const before=this.historyScope();
+    this.#vaultEpoch=value.epoch;
+    if(notify&&before!==this.historyScope())this.#emit();
+  }
+  #listen() {
+    if(this.#observer||this.#disposed||typeof this.#c.secrets?.onDidChange!=='function')return;
+    try{
+      this.#observer=this.#c.secrets.onDidChange(event=>{
+        if(this.#disposed||event?.key!==ACCOUNT_SECRET)return;
+        const before=this.historyScope();
+        this.#secretEpoch++;
+        // A local same-grant write is checked synchronously on read-back.
+        // No notification churn on our own verified write; direct callers
+        // still see no capability until we have that exact durable record.
+        if(before&&!this.#writing)this.#emit();
+        this.#observe();
+      });
+      this.#observing=typeof this.#observer?.dispose==='function';
+    }catch{}
+  }
+  #observe() {
+    if(this.#disposed||this.#observerQueued||!this.#known)return;
+    this.#observerQueued=true;
+    void this.#serial(async()=>{
+      const s=this.#life,started=this.#secretEpoch;
+      try{
+        if(!this.#current(s))return;
+        const seen=await this.#readStable(s);
+        this.#requireEpoch(seen);
+        if(seen.raw!==this.#raw)this.#other(seen);
+        this.#prove(seen,true);
+      }catch{
+        // The history gate remains closed if we cannot verify the keychain.
+        // Do not delete valid credentials on an unavailable observation.
+      }finally{
+        this.#observerQueued=false;
+        if(this.#secretEpoch!==started&&this.#vaultEpoch!==this.#secretEpoch)this.#observe();
+      }
+    });
+  }
+  #adopt(observed,detail,allowed) {
+    this.#requireEpoch(observed);
+    const {raw}=observed;
     this.#binding=Object.freeze({});this.#raw=raw;this.#known=true;this.#lastWrite=undefined;this.#session=decode(raw)||undefined;
+    const id=this.#session?.vaultId;
+    this.#vaultAllowed=id&&(allowed===true||id===allowed)?id:undefined;
+    this.#prove(observed);
+    // A well-formed pre-0.17 record can still authenticate, but it has no
+    // private-history authority. We never look up or migrate an old vault.
     if(this.#session)this.#set('signedIn',detail||(this.#session.model?undefined:'Choose a model before sending.'));
     else if(raw!==undefined)this.#set('unavailable','The saved SleepyAI account could not be read. Sign out of this extension, then sign in again.');
     else this.#set('signedOut',detail);
   }
-  #other(raw) {
+  #other(observed) {
+    this.#requireEpoch(observed);
+    const allowed=this.#vaultAllowed;
     this.#flow=undefined;
     this.#newLife();
-    this.#adopt(raw,messages.changed);
+    // Same-vault rotation may restore it, but a foreign vault cannot inherit
+    // the in-flight authorization. An explicit reconnect or new lazy restore
+    // can validate the other saved grant separately.
+    this.#adopt(observed,messages.changed,allowed);
     throw rejected('changed');
   }
   #confirm(s) {
     return this.#serial(async()=>{
-      this.#check(s);
-      const x=await this.#read();this.#check(s);
+      const observed=await this.#readStable(s);
+      this.#requireEpoch(observed);
       if(!this.#known){
-        if(x!==undefined)this.#other(x);
+        if(observed.raw!==undefined)this.#other(observed);
         this.#known=true;this.#raw=undefined;return;
       }
-      if(x!==this.#raw)this.#other(x);
+      if(observed.raw!==this.#raw)this.#other(observed);
+      this.#prove(observed,true);
     });
   }
   ready() {
     if(this.#ready)return this.#ready;
     if(this.#disposed)return Promise.resolve();
+    this.#listen();
     let hint=false,failed=false;
     try{hint=this.#c.globalState.get(ACCOUNT_HINT,false)===true;}
     catch{failed=true;}
     if(!hint){this.#ready=Promise.resolve();if(failed)this.#set('unavailable',messages.storage);return this.#ready;}
     const s=this.#life;
     this.#ready=this.#serial(async()=>{
-      try{const raw=await this.#read();if(this.#current(s))this.#adopt(raw);}
+      try{const seen=await this.#readStable(s);if(this.#current(s))this.#adopt(seen,undefined,true);}
       catch{if(this.#current(s))this.#set('unavailable',messages.storage);}
     });
     this.#set('checking','Checking your saved SleepyAI account.');
@@ -235,24 +333,35 @@ class Account {
   #save(s,make,fresh=false) {
     return this.#serial(async()=>{
       this.#check(s);
-      const before=await this.#read();this.#check(s);
-      if(!this.#known||before!==this.#raw)this.#other(before);
+      const before=await this.#readStable(s);this.#requireEpoch(before);
+      if(!this.#known||before.raw!==this.#raw)this.#other(before);
       const p=make(this.#session),raw=JSON.stringify(p);
+      let durable;
       if(!decode(raw))throw invalid();
       try{
         // A flag written first may become stale on a failed save; it contains
         // no secrets. A durable saved account can always be restored lazily.
         if(fresh)await this.#c.globalState.update(ACCOUNT_HINT,true);
         this.#check(s);
+        this.#writing=s;
         await this.#c.secrets.store(ACCOUNT_SECRET,raw);
         this.#lastWrite=raw;
+        durable=await this.#readStable(s);
+        this.#requireEpoch(durable);
+        if(durable.raw!==raw){
+          if(durable.raw!==before.raw)this.#other(durable);
+          this.#vaultEpoch=-1;
+          throw rejected('storage');
+        }
       }catch(e){throw safeError(e,'storage');}
       finally{
+        this.#writing=undefined;
         // SecretStorage store cannot be cancelled. In the serialized lane,
         // remove only this exact still-current record from a cancelled grant.
         if(fresh&&!this.#current(s)){
           try{
-            if(await this.#read()===raw){
+            const epoch=this.#secretEpoch;
+            if(await this.#read()===raw&&epoch===this.#secretEpoch){
               await this.#c.secrets.delete(ACCOUNT_SECRET);
               this.#lastWrite=undefined;
             }
@@ -261,6 +370,8 @@ class Account {
       }
       this.#check(s);
       this.#raw=raw;this.#known=true;this.#session=p;
+      if(fresh)this.#vaultAllowed=p.vaultId;
+      this.#prove(durable);
       if(fresh){
         // Authentication is committed at this point. Hide Cancel and the
         // browser code in the same turn as publishing the live account.
@@ -511,9 +622,10 @@ class Account {
     const s=this.#life;
     try{
       await this.#serial(async()=>{
-        this.#check(s);const raw=await this.#read();this.#check(s);
-        if(!this.#known)this.#adopt(raw);
-        else if(raw!==this.#raw)this.#other(raw);
+        const observed=await this.#readStable(s);this.#requireEpoch(observed);
+        if(!this.#known)this.#adopt(observed);
+        else if(observed.raw!==this.#raw)this.#other(observed);
+        else this.#prove(observed,true);
       });
       if(!this.#session)return false;
       this.#set('checking','Checking your SleepyAI account.');
@@ -521,6 +633,7 @@ class Account {
       await this.#discardUnavailableModel(s,p,items);
       this.#check(s);
       const has=this.#session.model&&items.has(this.#session.model);
+      this.#vaultAllowed=this.#session.vaultId;
       this.#set('signedIn',!items.size?NO_MODELS:has?'Connected to SleepyAI.':'Choose a model before sending.');
       return true;
     }catch(e){if(this.#current(s))this.#set('unavailable',safeError(e).message);return false;}
@@ -546,7 +659,7 @@ class Account {
         case 'cancel':return this.cancelSignIn();
         case 'model':return this.selectModel();
         case 'retry':return this.#retry();
-        case 'out':return this.signOut();
+        case 'out':return this.confirmSignOut();
         case 'in':return this.signIn();
         default:return false;
       }
@@ -560,10 +673,16 @@ class Account {
     this.#set('checking','Removing the saved account from this extension.');
     const row=this.#serial(async()=>{
       try{
-        const x=await this.#read();this.#check(s);
-        if(this.#known&&x!==undefined&&x!==this.#raw&&x!==this.#lastWrite)this.#other(x);
+        const observed=await this.#readStable(s);this.#requireEpoch(observed);
+        const x=observed.raw;
+        if(this.#known&&x!==undefined&&x!==this.#raw&&x!==this.#lastWrite)this.#other(observed);
         if(x!==undefined)await this.#c.secrets.delete(ACCOUNT_SECRET);
-        this.#check(s);this.#known=true;this.#raw=undefined;this.#lastWrite=undefined;
+        const removed=await this.#readStable(s);this.#requireEpoch(removed);
+        if(removed.raw!==undefined){
+          if(removed.raw!==x)this.#other(removed);
+          throw rejected('storage');
+        }
+        this.#known=true;this.#raw=undefined;this.#lastWrite=undefined;
         try{await this.#c.globalState.update(ACCOUNT_HINT,undefined);}catch{}
         if(this.#current(s))this.#set('signedOut',detail);
         return this.#current(s);
@@ -575,12 +694,36 @@ class Account {
     this.#leaving=row;
     try{return await row;}finally{if(this.#leaving===row)this.#leaving=undefined;}
   }
+  async confirmSignOut() {
+    await this.ready();
+    if(this.#disposed||this.#signOutPrompt)return false;
+    // No write or deletion if this window is already signed out: another
+    // window may have signed in without our previously seeing its grant.
+    if(this.#status==='signedOut')return true;
+    const s=this.#life,approve='Sign out of this extension';
+    this.#signOutPrompt=true;
+    try{
+      const result=await abortable(this.#v.window.showWarningMessage(
+        'Sign out of SleepyCode?',
+        {modal:true,detail:'Export any private named threads you want to keep before signing out. A fresh sign-in starts a separate history and will not reopen older files. Signing out does not delete those files or change your SleepyAI website session.'},
+        approve,'Cancel',
+      ),s.signal);
+      if(result!==approve||!this.#current(s))return false;
+      await this.#confirm(s);
+      if(!this.#current(s))return false;
+      return this.signOut();
+    }catch{return false;}
+    finally{this.#signOutPrompt=false;}
+  }
   async signOut() {return this.#leave('Signed out of this extension. Your SleepyAI website session was not changed.');}
   dispose() {
     if(this.#disposed)return;
     this.#disposed=true;this.#life.abort();this.#session=undefined;this.#flow=undefined;
     this.#refresh=undefined;this.#rotation=undefined;this.#catalog=undefined;
-    this.#raw=undefined;this.#lastWrite=undefined;this.#status='signedOut';this.#detail=undefined;
+    this.#raw=undefined;this.#lastWrite=undefined;this.#vaultAllowed=undefined;this.#vaultEpoch=-1;
+    this.#observing=false;
+    try{this.#observer?.dispose();}catch{}
+    this.#observer=undefined;this.#status='signedOut';this.#detail=undefined;
   }
 }
 module.exports={Account,AccountError};
