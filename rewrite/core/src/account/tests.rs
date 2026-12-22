@@ -35,6 +35,35 @@ fn start_body() -> Value {
         "interval": 5
     })
 }
+// Sanitized a2c908d dashboard response reconstructed from the tracked
+// deployment path: external HTTPS -> internal Nginx HTTP -> dashboard.
+// No actual device grant or account data was requested.
+const PROXY_VERIFY: &str = "http://www.sleepyai.org/auth/device";
+fn deployed_proxy_start_body() -> Value {
+    let mut v = start_body();
+    v["verification_uri"] = json!(PROXY_VERIFY);
+    v["verification_uri_complete"] = json!(format!("{PROXY_VERIFY}?code={USER}"));
+    v
+}
+
+#[test]
+fn deployed_proxy_metadata_normalizes_without_navigation_urls() {
+    let (out, request) = fixture(
+        "200 OK",
+        "application/json; charset=utf-8",
+        deployed_proxy_start_body().to_string(),
+    )
+    .request(input(json!({"op":"start"})));
+    assert_eq!(request.line, "POST /api/auth/oauth/device HTTP/1.1");
+    assert!(!request.headers.contains_key("authorization"));
+    assert_eq!(
+        out,
+        json!({"ok":true,"deviceCode":DEVICE,"userCode":USER,"expiresIn":600,"interval":5})
+    );
+    assert!(out.get("verificationUri").is_none());
+    assert!(out.get("verificationUriComplete").is_none());
+}
+
 fn token_body() -> Value {
     json!({
         "access_token": ACCESS,
@@ -134,6 +163,48 @@ fn canonical_device_link_and_timing_are_not_taken_on_trust() {
         invalid[field] = unsafe_or_invalid;
         assert!(matches!(
             wire::started(invalid.to_string().as_bytes()),
+            Err(Fault::Invalid)
+        ));
+    }
+}
+
+#[test]
+fn proxy_metadata_exception_does_not_accept_aliases_or_retarget_the_browser() {
+    for (base, complete) in [
+        (PROXY_VERIFY, format!("{VERIFY}?code={USER}")),
+        (VERIFY, format!("{PROXY_VERIFY}?code={USER}")),
+        (
+            PROXY_VERIFY,
+            format!("{PROXY_VERIFY}?code={USER}&ignored=1"),
+        ),
+        (PROXY_VERIFY, format!("{PROXY_VERIFY}?code={USER}#fragment")),
+        (PROXY_VERIFY, format!("{PROXY_VERIFY}?code=BA-QA235")),
+        (
+            "http://sleepyai.org/auth/device",
+            format!("http://sleepyai.org/auth/device?code={USER}"),
+        ),
+        (
+            "http://www.sleepyai.org:80/auth/device",
+            format!("http://www.sleepyai.org:80/auth/device?code={USER}"),
+        ),
+        (
+            "http://fixture.invalid/auth/device",
+            format!("http://fixture.invalid/auth/device?code={USER}"),
+        ),
+        (
+            "http://visitor@www.sleepyai.org/auth/device",
+            format!("http://visitor@www.sleepyai.org/auth/device?code={USER}"),
+        ),
+        (
+            "http://www.sleepyai.org/auth/other",
+            format!("http://www.sleepyai.org/auth/other?code={USER}"),
+        ),
+    ] {
+        let mut v = start_body();
+        v["verification_uri"] = json!(base);
+        v["verification_uri_complete"] = json!(complete);
+        assert!(matches!(
+            wire::started(v.to_string().as_bytes()),
             Err(Fault::Invalid)
         ));
     }
@@ -503,8 +574,8 @@ fn normalized_account_ui_fixture() {
     let challenge = json!({
         "device_code": FIXTURE_DEVICE,
         "user_code": FIXTURE_CODE,
-        "verification_uri": VERIFY,
-        "verification_uri_complete": format!("{VERIFY}?code={FIXTURE_CODE}"),
+        "verification_uri": PROXY_VERIFY,
+        "verification_uri_complete": format!("{PROXY_VERIFY}?code={FIXTURE_CODE}"),
         "expires_in": 600,
         "interval": 5,
     });

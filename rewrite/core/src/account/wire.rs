@@ -10,6 +10,10 @@ pub(super) const OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_BYTES: usize = 4096;
 const MODEL_LIMIT: usize = 128;
 const VERIFY_PAGE: &str = "https://www.sleepyai.org/auth/device";
+// The deployed dashboard can describe the external page with its internal
+// Nginx hop's http scheme. This is response metadata, never a destination.
+// Neither variant is passed to the host; it constructs the HTTPS URL itself.
+const PROXY_REPORTED_VERIFY_PAGE: &str = "http://www.sleepyai.org/auth/device";
 const USER_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 #[derive(Deserialize)]
@@ -113,12 +117,16 @@ pub(super) struct Started {
 
 pub(super) fn started(raw: &[u8]) -> Result<Started> {
     let d = parse::<DeviceResponse>(raw)?;
-    // The service emits an ASCII code and one canonical URL pair. Literal checks
-    // also exclude userinfo, partial/foreign origins, aliases and extra queries.
+    // Accept only the exact first-party pair, even behind the known proxy.
+    // Both members must use the same scheme and the complete member must bind
+    // the validated short code. Never forward a server-provided navigation URL.
     if !device_uuid(&d.device_code)
         || !user_code(&d.user_code)
-        || d.verification_uri != VERIFY_PAGE
-        || d.verification_uri_complete != format!("{VERIFY_PAGE}?code={}", d.user_code)
+        || !matches!(
+            d.verification_uri.as_str(),
+            VERIFY_PAGE | PROXY_REPORTED_VERIFY_PAGE
+        )
+        || d.verification_uri_complete != format!("{}?code={}", d.verification_uri, d.user_code)
         || !(1..=1800).contains(&d.expires_in)
         || !(5..=60).contains(&d.interval)
         || d.interval >= d.expires_in

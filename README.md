@@ -2,9 +2,14 @@
 
 Open your editor without bringing an entire chat history, index, MCP connection, or browser along with it. This branch is an **opt-in developer preview**, not a drop-in replacement for SleepyCode 0.11.1 and not a Marketplace release. The existing extension and its data are left alone.
 
+**0.17.1 (Mac sign-in):** the account client recognizes the device page's exact
+first-party metadata when the dashboard reports its internal proxy scheme.
+Both the device API and browser approval still use the fixed HTTPS SleepyAI
+origin. This does not change your existing sign-in, permissions, or history.
+
 ## Try an isolated local build
 
-1. This 0.17 source milestone does not publish or install anything. If you have built it locally, pick the VSIX for **the computer running the extension host**. On a local Apple Silicon Mac this is `sleepycode-rust-preview-0.17.0-darwin-arm64.vsix`. A Mac VSIX is **not** a Linux or Windows build. See the [release gate and real-editor checklist](rewrite/docs/REAL-EDITOR-GATES.md) before testing a compiled package. Remote SSH/WSL sessions need their own host-native artifact; remote clients have not been qualified.
+1. This 0.17.1 source milestone does not publish or install anything. If you have built it locally, pick the VSIX for **the computer running the extension host**. On a local Apple Silicon Mac this is `sleepycode-rust-preview-0.17.1-darwin-arm64.vsix`. A Mac VSIX is **not** a Linux or Windows build. See the [release gate and real-editor checklist](rewrite/docs/REAL-EDITOR-GATES.md) before testing a compiled package. Remote SSH/WSL sessions need their own host-native artifact; remote clients have not been qualified.
 2. Use a separate empty VS Code profile for the first test. Run **Extensions: Install from VSIX…** there and choose the file. Or use the disposable-profile command below. The preview ID, `TahsinArafat.sleepycode-rust-preview`, and its commands/views are separate from the original.
 3. Open **SleepyCode Rust Preview** in the Activity Bar, or run **SleepyCode Rust: Open Chat**. A first-time profile opens on a welcome screen. With no remembered account it reads no credential, starts no native process, indexes no files and contacts no service. A returning profile can restore its own account and bounded local conversation.
 4. Choose **Sign in with SleepyAI**. The extension opens the official SleepyAI site in your browser. Check the short code against the sidebar, sign in there, and approve the device **only if the code matches**. Never paste a password, session token or API key into the sidebar. After approval, choose a chat model from **your account’s list**. If the list is empty, the extension does not substitute a public model. Saved conversations are hidden while signed out. A real **Send** requires a trusted workspace and can use your account’s quota.
