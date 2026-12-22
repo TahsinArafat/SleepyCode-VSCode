@@ -1,0 +1,93 @@
+'use strict';
+// Read-only source check. Never load VS Code, spawn a process, or inspect user
+// data. The stable fixture is a projection of the pinned package.json, not a
+// settings export. Run even from a source archive with no .git directory.
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const root=path.join(__dirname,'..','..');
+const doc=fs.readFileSync(path.join(root,'rewrite/docs/LEGACY-COMPATIBILITY.md'),'utf8');
+const legacy=require('./compatibility-0.11.1.json');
+const preview=require(path.join(root,'package.json'));
+const current='sleepycoderust.';
+function rows(heading,count){
+  const label='## '+heading+'\n',i=doc.indexOf(label);
+  assert.notEqual(i,-1,'missing heading: '+heading);
+  const section=doc.slice(i+label.length).split(/\n## /,1)[0];
+  return section.split('\n').filter(x=>/^\| \x60/.test(x)).map(line=>{
+    const row=line.slice(1,-1).split('|').map(x=>x.trim());
+    assert.equal(row.length,count,'invalid table: '+line);
+    return row;
+  });
+}
+function code(s){
+  const match=/^\x60([^\x60]+)\x60$/.exec(s);
+  assert.ok(match,'not a literal: '+s); return match[1];
+}
+const commands = rows('Command palette',4);
+const settings = rows('Stable settings',4);
+const shortcuts = rows('Keyboard shortcuts',4);
+test('pinned source inventory is exact and presentation is exhaustive',()=>{
+  assert.equal(legacy.revision,'80f2563c5d50a63dbb25d678e92b187f8df5f7be');
+  assert.equal(legacy.packageSha256,'46387cf8b210f0d66b75a6f4cfb8b2ada7b05f76d0ab069520c68c4a60e9aee7');
+  assert.equal(legacy.extension,'TahsinArafat.sleepycode-agent');
+  assert.equal(legacy.version,'0.11.1');
+  assert.deepEqual([Object.keys(legacy.settings).length,legacy.commands.length,legacy.bindings.length,
+                    new Set(legacy.bindings.map(b=>b[0])).size],[16,19,6,5]);
+  assert.deepEqual(settings.map(r=>code(r[0])),Object.keys(legacy.settings));
+  assert.deepEqual(commands.map(r=>code(r[0])),legacy.commands);
+  assert.deepEqual(shortcuts.map(r=>r.slice(0,3).map(code)),legacy.bindings.map(b=>b.slice(0,3)));
+});
+test('every displayed stable setting default matches, including strings, numbers and zero behavior',()=>{
+  for(const [setting,def] of settings)assert.deepEqual(JSON.parse(code(def)),legacy.settings[code(setting)]);
+  const cases=Object.fromEntries(settings.map(([id,def,policy,notes])=>[code(id),{def,policy,notes}]));
+  assert.equal(cases.model.policy,'Choose again');assert.equal(cases.maxSteps.policy,'Fixed ceiling');
+  assert.match(cases.maxSteps.notes,/zero \(unlimited\)/);
+  assert.match(cases.approvalMode.notes,/must never switch off approval/);
+  assert.match(cases.hooks.notes,/block rule is not enforced/);
+});
+test('new command targets exist, current gaps have no unreviewed successor and unsafe aliases are distinguished',()=>{
+  const ids=new Set(preview.contributes.commands.map(row=>row.command));
+  assert.equal(ids.size,preview.contributes.commands.length,'duplicate proposed command');
+  const sameIntent=[];
+  for(const [prev,scope,next] of commands){
+    const old=code(prev);
+    if(scope==='Not supported'){
+      assert.equal(next,'—');
+      assert.ok(!ids.has(current+old),'review new potential counterpart: '+old);
+    } else{
+      assert.ok(['Equivalent action','Partial','Different: never alias'].includes(scope));
+      const direct=code(next);
+      assert.ok(ids.has(current+direct),'unavailable substitute: '+direct);
+      if(scope==='Equivalent action'){assert.equal(old,direct);sameIntent.push(old);}
+    }
+  }
+  assert.deepEqual(sameIntent,['openChat','focus','signIn']);
+  const clear=commands.find(r=>code(r[0])==='clear');
+  assert.deepEqual(clear.slice(1,3),['Different: never alias','\x60threads\x60']);
+  assert.match(clear[3],/do \*\*not\*\* map to Rust/);
+  for(const k of ['settings','settingsWindow'])assert.equal(commands.find(r=>code(r[0])===k)[1],'Partial');
+});
+test('the only implemented binding is view-scoped Stop; secondary Stop is a manual remap, not a default',()=>{
+  const stop=legacy.bindings[0];
+  for(const [action,,,when] of legacy.bindings){
+    assert.equal(when,'view == sleepycode.chat'+(action==='chat.clearComposer'?' && !suggestWidgetVisible':''));
+  }
+  assert.deepEqual(preview.contributes.keybindings,[{command:current+stop[0],key:stop[1],mac:stop[2],when:'view == sleepycoderust.chat'}]);
+  assert.match(shortcuts[0][3],/Equivalent/);assert.match(shortcuts[1][3],/Not bound by default/);
+  for(const r of shortcuts.slice(2))assert.match(r[3],/^Not bound\./);
+  assert.match(shortcuts[2][3],/Never map to Clear Conversation/);
+});
+test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
+  assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
+  const c=preview.contributes;
+  assert.deepEqual(Object.keys(c.configuration.properties),[current+'archiveHistory']);
+  const opt=c.configuration.properties[current+'archiveHistory'];
+  assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
+  for(const {command} of c.commands)assert.ok(command.startsWith(current));
+  for(const {command,when} of c.keybindings){assert.ok(command.startsWith(current));assert.doesNotMatch(when,/\bsleepycode\./);}
+  assert.deepEqual(Object.values(c.views).flat().map(v=>v.id),[current+'chat']);
+  assert.ok(!Object.hasOwn(c.menus||{},'editor/title'),'revisit toolbar guidance');
+  assert.ok(!preview.activationEvents.includes('onUri'),'revisit callback guidance');
+});

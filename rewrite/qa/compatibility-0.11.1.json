@@ -1,0 +1,83 @@
+{
+  "revision": "80f2563c5d50a63dbb25d678e92b187f8df5f7be",
+  "packageSha256": "46387cf8b210f0d66b75a6f4cfb8b2ada7b05f76d0ab069520c68c4a60e9aee7",
+  "extension": "TahsinArafat.sleepycode-agent",
+  "version": "0.11.1",
+  "settings": {
+    "model": "",
+    "maxSteps": 200,
+    "maxPersistedReasoning": 32000,
+    "systemPrompt": "",
+    "approvalMode": "ask",
+    "searxngUrl": "http://localhost:8888",
+    "mcpServers": "{}",
+    "extraFreeModels": "",
+    "systemNotifications": true,
+    "worktrees": true,
+    "repoIndex": false,
+    "hooks": true,
+    "tasksHooks": true,
+    "browserTesting": true,
+    "customAgents": true,
+    "useCli": false
+  },
+  "commands": [
+    "openChat",
+    "focus",
+    "settings",
+    "usage",
+    "memory",
+    "marketplace",
+    "clear",
+    "testSystemNotification",
+    "worktrees",
+    "index",
+    "agents",
+    "tasks",
+    "checkpoints",
+    "signIn",
+    "settingsWindow",
+    "openLogs",
+    "copyLogs",
+    "copyMemoryReport",
+    "saveHeapSnapshot"
+  ],
+  "bindings": [
+    [
+      "chat.stop",
+      "ctrl+alt+period",
+      "cmd+alt+period",
+      "view == sleepycode.chat"
+    ],
+    [
+      "chat.stop",
+      "ctrl+.",
+      "cmd+.",
+      "view == sleepycode.chat"
+    ],
+    [
+      "chat.clearComposer",
+      "ctrl+k",
+      "cmd+k",
+      "view == sleepycode.chat && !suggestWidgetVisible"
+    ],
+    [
+      "chat.newLine",
+      "ctrl+shift+enter",
+      "cmd+shift+enter",
+      "view == sleepycode.chat"
+    ],
+    [
+      "chat.copyLast",
+      "ctrl+shift+c",
+      "cmd+shift+c",
+      "view == sleepycode.chat"
+    ],
+    [
+      "chat.shortcuts",
+      "ctrl+/",
+      "cmd+/",
+      "view == sleepycode.chat"
+    ]
+  ]
+}
