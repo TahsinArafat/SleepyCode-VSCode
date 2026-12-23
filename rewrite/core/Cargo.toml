@@ -1,0 +1,21 @@
+[package]
+name = "sleepycore"
+version = "0.20.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Bounded, on-demand native core for the SleepyCode VS Code extension"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+
+[target.'cfg(any(target_os="macos",all(target_os="linux",target_env="gnu",target_arch="x86_64")))'.dependencies]
+libc = "=0.2.192"
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = "thin"

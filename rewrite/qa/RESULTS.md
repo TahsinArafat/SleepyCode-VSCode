@@ -1,0 +1,125 @@
+# What the bounded tests actually showed
+
+Test machine: macOS 27.2.1, arm64; Node 26.15.1, 21 December 2026. All data was generated. No normal VS Code session, user histories, models, credentials, workspace contents, installations or uploads were used. These results are a **component baseline**, not a measurement of the user's reported 10–20 GB freeze.
+
+## Where 0.11.1 spends work
+
+* Opening the sidebar calls `loadProjects` once per session. With a v2 manifest the loader eagerly fetches the **one active chat plus its undo record**; other chats are summaries. A legacy v1 project can restore every chat in that project before migration. See `src/agent.ts:1393,3630–3666,3704–3755` and `src/persist-core.ts:457–469`. This is **not** a claim that every v2 project or chat is hydrated.
+* `sendReactBootstrap` passes all active items into `itemsToTurns`; the result can include the same assistant text in both `blocks` and `finalText`. The UI windows *mounted DOM*, not the initial retained/transmitted state. `boundConversationItems` warns at 2,000 without enforcing a visible-history byte ceiling. See `src/agent.ts:1491–1517,3903–3913,4318–4325`, `src/webview-adapter.ts:1141–1216`, `webview-ui/sidebar/windowing.ts:15–34`.
+* On teardown, the old renderer posts the full turns of every resident session during `pagehide`, `beforeunload` or cleanup; the host normally discards them if it already has them. See `webview-ui/sidebar/App.tsx:2141–2157`, `src/agent.ts:4511–4529`.
+* Ordinary first view starts a broad source-file watcher and probes configured MCP servers without waiting for a send, and a first run with setup incomplete can open a second renderer for Settings. In contrast, heavyweight project indexing and the experimental CLI are opt-in; disposed webviews are not retained by default. See `src/agent.ts:1242–1248,1289–1315,1404–1416,3468–3481,3526–3529,8504–8525` and `src/extension.ts:25–27`. The old VSIX had a 1,347,135-byte host bundle, 1,242,998-byte sidebar JS, and 1,033,880-byte settings JS; on-disk size is not process RAM.
+
+## Same synthetic transcript, different retained windows
+
+Alternating user and assistant messages, exactly 4 KiB of ASCII each. Legacy uses the shipped source's bootstrap builder; new uses the real compiled Rust session protocol. Bytes below include the respective message envelopes.
+
+| Logical history | Original plain text | 0.11.1 initial renderer message | New native state reply | Entries in native reply |
+|---:|---:|---:|---:|---:|
+| 32 | 128 KiB | 199,713 B | 61,944 B | 15 |
+| 256 | 1 MiB | 1,590,349 B | 61,946 B | 15 |
+| 1,024 | 4 MiB | 6,358,501 B | 61,948 B | 15 |
+
+The old DOM initially mounts only 20 user/assistant groups at both 256 and 1,024 turns. The new window omits 1,009 of 1,024 entries in this fixture. Its 64 KiB / 32-entry caps apply simultaneously. This is the bounded, default recent window, **not full archival paging**. The optional disk archive is a separate feature and is outside this transcript fixture. Do not claim that the native protocol's byte ratio measures all of VS Code. A live process of this preview only received synthetic requests.
+
+## Fresh-entry startup (synthetic VS Code API)
+
+Five fresh Node processes for each implementation using the real entry files (legacy and rewrite initially alternated; new side rerun after the optional archive and lightweight streaming changes). Medians:
+
+| Scope | Legacy 0.11.1 | New host adapter |
+|---|---:|---:|
+| Import module | 37.273 ms | 1.866 ms |
+| Actual `activate` callback, mock API | 0.232 ms | 0.098 ms |
+| Process RSS **increase** through import+activation | 36,228 KiB | 1,488 KiB |
+| V8 heap used increase through import+activation | 17,586 KiB | 951 KiB |
+
+The host was not VS Code/Electron. Both probes had zero child launches on activation. New host: resolving the empty sidebar and sending `ready` generated one 166-byte state message on all five runs; the shell HTML in the mock was 4,123 bytes. No workspace watcher, secret access, storage write, provider fetch or native process started in that empty-profile test.
+
+## Native worker, separately
+
+A real release-mode `sleepycore serve` process measured alone: 2,080 KiB RSS at idle immediately after the first request, 2,608 KiB at 32 entries entered, 2,640 KiB at 256, 2,672 KiB at 1,024. These are samples, not all-time peak memory or whole-editor totals. Cancel while a synthetic turn was pending was acknowledged; a late finish for that turn was rejected. That verifies the state machine, **not** the live provider, native Windows/Linux builds, or an installed extension. Initial native launch measured 383 ms for the first observed launch under the sandbox and 2.238 ms on a later run; these are different environments/cache states, not a reliable cold-start distribution.
+
+For this test, the old module in the local 0.11.1 VSIX matched the tested file byte-for-byte (SHA-256 `ee8c4027cd78ea53064515d321edebfde1dfad4117cde06e27984896d5879d7c`). Re-run the scripts on the exact build before publishing measurements. Do not present the reported freeze as reproduced or fixed based on these component tests alone.
+
+### Mixed controller integration
+
+The real host/controller, bridge, arm64 Rust worker and temporary disk store were exercised together. Only the VS Code UI/API and upstream provider were fakes. Five close/reopen cycles in one active turn did not spawn five workers. Stream updates contained only the stream ID and provisional text, with no transcript entries. All 48 immediate fixture chunks in one burst reached the final streamed preview in two frames (at most 140 bytes per frame for this fixture). Each reopen restored the provisional text. Stop killed the original worker, a stale response was rejected, an obsolete edit caused zero editor writes, and a fresh controller reloaded the saved window without starting Rust. The second worker exited after 30.025 s of real idle. This test does not assert marketplace install success or real-account behavior.
+
+## Named-thread native smoke (0.13.0 preview)
+
+On Apple Silicon, the release-mode native sidecar completed the separate one-shot \`named-threads.cjs\` fixture with no editor, API key, provider or real workspace. It created 512 completed pairs (1,024 messages, 4 MiB of synthetic source text), launched a fresh process for each operation, and recovered all content in 128 older pages. The initial load returned 57,891 bytes including the protocol envelope, with 14 long messages (the byte budget applies to whole pairs). With short content, the separate 32-entry ceiling held. The largest older-page reply was 33,122 bytes, and the largest metadata-only list reply was 781 bytes across 11 pages and all 128 named slots. Creating a 129th slot and an oversized escaped pair were both rejected.
+
+Duplicate titles stayed independent. Only one of two concurrent writers with the same revision committed; stale rename, append and clear requests left the current history unchanged. Clearing one thread preserved its title and the other thread, hid prior pages and did not reuse old sequence numbers. The fixture made 821 bounded commands and took 22.17 s in this local run; it includes on-disk sync, repeated process launches and assertion time, not user-visible typing or UI latency. This run used a release-mode arm64 build, not a VS Code installation. The matched package should still be rechecked by running the fixture against its actual extracted sidecar.
+
+The final rebuilt local 0.13.0 arm64 binary (SHA-256 6ac73ab7d8bb14e59caad4e15ab1c776eb449657b3b926932d426c6de84cd7af) also passed all 821 fixture operations. With the additive workspace-capacity fields, the exact long-thread load was 57,954 bytes; the other measured caps were unchanged. That run took 22.37 s. It did not build, install or test a VSIX.
+
+### 0.13 account-first startup
+
+The actual host module, with the editor SDK mocked and Node permitted only to read the isolated source, opened the first-time sign-in shell with a single **244-byte** state frame (6,584-byte HTML shell). The account and active thread were absent: **zero** native launches, credential reads, provider requests, writes or file watchers. This replaces the older 0.12 shell figures *for this revision*; it is not an Electron-wide RAM or signed-in latency benchmark. On a previously signed-in profile an intentional restore reads only this preview's saved account and local conversation. Credential rotation and model catalog requests are exercised separately on explicit account use; see [account journey](ACCOUNT-JOURNEY.md).
+
+### 0.14 reviewed attachments
+
+On macOS arm64, the source checkpoint passed the [reviewed-file integration journey](ATTACHMENTS-JOURNEY.md) with a real Rust session process, a fake editor and no external provider. The first-time welcome shell produced **one 263-byte** state message and no workspace scan, native process, credential read, provider call, watcher or write. The source preview is 7,119 bytes of shell HTML. This is a local protocol/startup check, not end-to-end editor memory or latency. The verified 0.13 package has not been replaced.
+
+
+## 0.15 reviewed edits (Mac ARM64 local source)
+
+The full 0.15 Rust worker suite passed 62 tests and strict Clippy. The actual local
+worker used by the independent editor/account/file scenarios has SHA256
+`54025ce5a88e571783584708765e382eb063a13ca42e4d3bd3303a8008cefd5a`.
+The complete Node suite passed 139 tests; 32 of those exercise account,
+read-only attachment and individual-edit journeys, including real Rust named
+storage. The actual UI assets passed 468 Chromium checks in light, dark/narrow
+and forced-colors layouts. One fresh Node process using the synthetic editor SDK
+sent one 283-byte state on open, with zero child starts, workspace watchers,
+credential reads, writes or provider calls; its shell measured 7,662 bytes.
+This is not a benchmark of VS Code itself. No new 0.15 installer was produced;
+no real profile, provider or model account was used.
+
+
+## 0.16 local named-thread search and export (Mac ARM64 source)
+
+The same offline suite now passes 69 Rust tests (strict Clippy) and 180 host
+and integration tests, including 7 independent signed-out history journeys.
+All 523 Chromium UI checks passed across the three test appearances/widths.
+The real native worker used by the journeys has SHA256
+`39d0f65b9441b248b158e6fab2250e14a596ba347599fee7469215b50f5e2635`.
+The synthetic empty-sidebar bootstrap stayed at 283 JSON bytes: no outbound
+request, watcher, child, credential read, or write. The mocked shell was 8,012
+bytes. These are not Electron memory measurements.
+
+A native process reading generated named histories returned a 336-byte
+single-hit search response, and preserved a previously valid heavily escaped
+message intact in a 65,591-byte single-record export page. Pages target 64 KiB
+with a strict 72 KiB ceiling for this case; searches examine at most 64 records
+and load at most 256 KiB of local message text per deliberate step. Read-only
+search/export did not cause a model request, automatic context injection, or
+any modification of original threads. No 0.16 VSIX has been built or published.
+See the [integration evidence](HISTORY-JOURNEY.md) and [real-editor
+gates](../docs/REAL-EDITOR-GATES.md).
+
+## 0.17 saved sign-in isolation (Apple Silicon, local source only)
+
+The full offline suite passed **69 Rust tests** with strict Clippy, **217 Node
+host/integration tests** (including all 46 account, attachment, edit, history
+and privacy journeys), and **571 Chromium** interaction checks at three sidebar
+sizes/appearances. The Mac ARM64 release worker used by the integration tests
+was SHA-256 `2adbd51c934822ddd30cbc3a8db2813c9b706a2c71358317e6dba9eda07641cb`.
+These runs used temporary synthetic conversations, fabricated accounts and a
+mock VS Code API. The Rust worker and local filesystem were real. No production
+credential, real provider, real chat history or ordinary VS Code profile was used.
+
+A cold, signed-out mock opened with one **378-byte** state and a **7,828-byte**
+sidebar shell. It checked the Boolean account hint, with **zero** credential reads,
+writes, watchers, network calls or child starts. The mixed real-worker and mock
+editor smoke grouped a 48-chunk response into 2 provisional frames, at most 212
+JSON bytes in that fixture, restored through five sidebar recreations without
+starting a new child, rejected stale writes and retired the idle child after
+30.007 s. The original 0.11.1 synthetic 1,024-turn bootstrap was 6,358,501 bytes;
+that fixture had a long history and is not a same-input comparison to the empty
+378-byte frame. Neither number measures total VS Code RAM.
+
+The [scope guide](../docs/HISTORY-SCOPE.md) explains why fresh authorization
+starts empty even for the same person, and why a legacy token-only sign-in
+offers temporary chat. No 0.17 VSIX was installed, built or published. A real
+editor/device sign-in, keychain timing, actual Undo, the reported memory spike
+and target-by-target operating-system tests remain [release gates](../docs/REAL-EDITOR-GATES.md).

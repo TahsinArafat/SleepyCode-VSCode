@@ -16,3 +16,8 @@ artifacts/
 .ui-shots/
 .witdiff/
 reference/
+
+# Native rewrite build products and local isolated test runs
+rewrite/core/target/
+rewrite/bin/
+rewrite/.runs/
