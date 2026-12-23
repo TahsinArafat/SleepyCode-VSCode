@@ -5,7 +5,12 @@ chat gateway used by Chat. A valid model request can be answered with a
 correlated tool result; the model uses that result to continue and produce a
 final answer. Choosing Agent is not permission for any particular local read
 or disclosure. Chat remains the default. The model returned by the account's
-chat catalog is not necessarily a model that supports structured tools.
+chat catalog is runnable for your account, but the gateway does not advertise
+a separate tool capability. A model that works in Chat may reject an Agent
+request or return a response format the extension cannot use. Try a different
+model or switch back to Chat; the extension does not retry a paid request by
+itself. SleepyCode accepts one reviewed tool per response and refuses parallel
+tool slots rather than selecting a call on your behalf.
 
 | Tool | Exact scope |
 | --- | --- |

@@ -168,6 +168,40 @@ fn malformed_tool_calls_never_cross_the_wire() {
     .is_err());
 }
 #[test]
+fn distinguishes_parallel_refusals_and_stream_failures_without_emitting_a_tool_or_raw_body() {
+    let cases = [
+        (
+            frame(json!({"error":{"message":"fictional untrusted provider body"}})),
+            STREAM_ERROR,
+        ),
+        (frame(json!({"usage":{"total_tokens":9}})), BAD_STREAM),
+        ("data: [malformed json]\n\n".to_owned(), BAD_STREAM),
+        (
+            frame(json!({"choices":[{"index":0,"delta":{}},{"index":1,"delta":{}}]})),
+            BAD_STREAM,
+        ),
+        (
+            delta(json!({"tool_calls":[{"index":0},{"index":1}]}), Value::Null),
+            TOOL_SLOTS,
+        ),
+        (
+            delta(json!({"tool_calls":[{"index":1}]}), Value::Null),
+            TOOL_SLOTS,
+        ),
+        (
+            list_frag() + &delta(json!({}), json!("length")),
+            INCOMPLETE_TOOL,
+        ),
+    ];
+    for (s, reason) in cases {
+        let reply = output(&raw(&req(json!([]))), |_, emit| {
+            parse_stream(s.as_bytes(), KEY, emit)
+        });
+        assert_eq!(reply, json!({"ok":false,"error":reason}));
+    }
+}
+
+#[test]
 fn validates_steps_and_builds_exact_correlated_protocol() {
     let steps = json!([
         step("c1", LIST, ".", json!({"status":"approved","text":"src/"})),
@@ -177,6 +211,11 @@ fn validates_steps_and_builds_exact_correlated_protocol() {
     let b: Value = serde_json::from_slice(&body(&q)).unwrap();
     assert_eq!(b["tools"].as_array().unwrap().len(), 4);
     assert_eq!(b["tool_choice"], "auto");
+    assert!(b.get("n").is_none(), "default one choice is implicit");
+    assert!(
+        b.get("parallel_tool_calls").is_none(),
+        "no unverified provider parameter"
+    );
     let msgs = b["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 6);
     assert!(!msgs[0]["content"]

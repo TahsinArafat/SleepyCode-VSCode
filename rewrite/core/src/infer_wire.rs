@@ -20,12 +20,14 @@ const TRUNCATED: &str = "\n\n[Reply stopped at the model token limit.]";
 #[derive(Deserialize)]
 struct Text {
     content: Option<String>,
-    tool_calls: Option<IgnoredAny>,
+    // An empty optional array advertises zero calls. Ignore only that case
+    // (and absent/null); never deserialize or run a nonempty call in Chat.
+    tool_calls: Option<Vec<IgnoredAny>>,
     function_call: Option<IgnoredAny>,
 }
 impl Text {
     fn content(self) -> Result<Option<String>, &'static str> {
-        if self.tool_calls.is_some() || self.function_call.is_some() {
+        if self.tool_calls.is_some_and(|calls| !calls.is_empty()) || self.function_call.is_some() {
             return Err(NO_TOOLS);
         }
         Ok(self.content)

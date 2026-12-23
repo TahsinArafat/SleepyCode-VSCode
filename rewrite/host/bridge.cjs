@@ -106,8 +106,17 @@ function modelPipe(mode,bin,payload,signal,onPartial,create){
       if(!got?.ok || code!==0) {
         // Only map fixed transport labels. Never echo upstream bodies, URLs or credentials.
         const msg={'The gateway rejected this credential or model.':'The provider rejected the account session or model.','The gateway reported an account or credit limit.':'The provider reported an account or credit limit.','The gateway is rate-limiting requests. Try again later.':'The provider rate limit was reached.','The gateway is temporarily unavailable.':'The provider is temporarily unavailable.'};
-        if(agent){msg['The gateway rejected the chat request.']='The provider rejected this tool request. The selected model may not support tools; choose another model or switch to Chat.';
+        msg['The gateway response was interrupted or timed out.']='The provider response was interrupted or timed out before it completed.';
+        msg['The gateway returned an unsupported response type.']='The provider returned a response format SleepyCode does not support.';
+        msg["The gateway reply exceeded the extension's size limit."]='The provider reply exceeded the local limit.';
+        msg['The gateway timed out.']='The provider request timed out.';
+        msg['The gateway requested a tool instead of a text reply. No tool was run.']='The provider requested a tool in Chat mode. No tool was run.';
+        if(agent){msg['The gateway rejected the chat request.']='The provider rejected this Agent request. The model or route may not accept tools. Choose another model or switch to Chat.';
           msg['The model returned an invalid or unsupported workspace tool call.']='The provider returned an unsupported or invalid tool call. No unreviewed action ran.';
+          msg['The model returned more than one workspace tool slot.']='The provider returned multiple tool slots. SleepyCode reviews one tool at a time, so these calls were not run.';
+          msg['The gateway returned an unsupported structured stream frame.']='The provider stream did not match the supported Agent format. No incomplete call ran.';
+          msg['The gateway reported a provider error in the tool stream.']='The provider reported an error during the Agent stream. No incomplete call ran.';
+          msg['The model reached its token limit during a workspace tool call.']='The provider reached its token limit before completing a tool call. That call did not run.';
           msg['The workspace tool limit was reached before the model finished.']='The request reached the workspace tool limit before the model finished.';}
         return settle(Object.hasOwn(msg,got?.error)?msg[got.error]:'The request failed. Check your SleepyAI account, model and connection.');
       }

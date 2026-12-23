@@ -57,7 +57,6 @@ struct Body<'a> {
     model: &'a str,
     messages: &'a [Message],
     stream: bool,
-    n: u8,
     max_tokens: u16,
 }
 
@@ -149,7 +148,7 @@ fn post_chat(
     let body = Body {
         model: &input.model,
         messages: &input.messages,
-        n: 1,
+        // The documented default is one choice. Some models reject explicit n.
         stream: true,
         max_tokens: TOKENS,
     };

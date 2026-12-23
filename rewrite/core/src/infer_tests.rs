@@ -112,6 +112,37 @@ fn handles_streaming_unicode_heartbeats_multiline_and_usage() {
 }
 
 #[test]
+fn empty_tool_array_is_plain_chat_but_real_calls_still_fail_closed() {
+    const REFUSED: &str = "The gateway requested a tool instead of a text reply. No tool was run.";
+    let mut response = json!({"choices":[{"index":0,"message":{"role":"assistant","content":"plain reply","tool_calls":[]},"finish_reason":"stop"}]});
+    let full = response.to_string();
+    assert_eq!(wire::json(full.as_bytes()).unwrap(), "plain reply");
+    let event = |choice: &Value| {
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"index":choice["index"],"delta":choice["message"],"finish_reason":choice["finish_reason"]}]})
+        )
+    };
+    assert_eq!(
+        wire::stream(event(&response["choices"][0]).as_bytes()).unwrap(),
+        "plain reply"
+    );
+    response["choices"][0]["message"]["tool_calls"] = json!([{"type":"function"}]);
+    assert_eq!(wire::json(response.to_string().as_bytes()), Err(REFUSED));
+    assert_eq!(
+        wire::stream(event(&response["choices"][0]).as_bytes()),
+        Err(REFUSED)
+    );
+    response["choices"][0]["message"]["tool_calls"] = json!([]);
+    response["choices"][0]["finish_reason"] = json!("tool_calls");
+    assert_eq!(wire::json(response.to_string().as_bytes()), Err(REFUSED));
+    assert_eq!(
+        wire::stream(event(&response["choices"][0]).as_bytes()),
+        Err(REFUSED)
+    );
+}
+
+#[test]
 fn incomplete_malformed_or_action_only_streams_do_not_report_success() {
     let cases = [
         event("partial"),format!("{}data: broken\n\n",event("partial")),
@@ -248,7 +279,7 @@ fn real_loopback_post_confirms_request_shape_and_bounded_stream_decoding() {
         assert_eq!(b["model"], "fixture/model:one");
         assert_eq!(b["stream"], true);
         assert_eq!(b["max_tokens"], 4096);
-        assert_eq!(b["n"], 1);
+        assert!(b.get("n").is_none(), "default one choice is implicit");
         assert_eq!(b["messages"][1]["content"], "example");
         assert!(b.get("tools").is_none());
         assert!(b.get("api_key").is_none());
