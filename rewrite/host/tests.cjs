@@ -243,6 +243,24 @@ test('Controller Usage command is presentation-scoped and single-flight',async()
   assert.equal(h.usageRun,null);
   h.dispose();
 });
+test('Settings command opens preview settings; Settings Window keeps the account menu',async()=>{
+  const opened=[];
+  const account={snapshot:()=>({status:'signedOut',method:'account'}),ready:async()=>{},dispose(){},binding:()=>({}),
+    openSettings:async()=>{opened.push('settings');return true;}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,d)=>d,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,d)=>d},subscriptions:[]};
+  const v={env:{},workspace:{isTrusted:false,workspaceFolders:[],getConfiguration:()=>({get:(k,f)=>f})},window:{showInformationMessage:async()=>{},showQuickPick:async()=>undefined}};
+  const h=new Controller(ctx,v,{account});
+  h.syncPrivacy=()=>false;
+  await h.openSettingsWindow();
+  assert.deepEqual(opened,['settings']);
+  h.dispose();
+  // A failing openSettings surface must not throw out of the command.
+  const bad=new Controller(ctx,v,{account:{...account,openSettings:async()=>{throw Error('boom');}}});
+  bad.syncPrivacy=()=>false;bad.view={visible:true,webview:{postMessage:async()=>true}};
+  await bad.openSettingsWindow();
+  assert.match(bad.error,/could not be opened/);
+  bad.dispose();
+});
 test('finished turns record gateway counts, labelled estimates, or nothing when tracking is off',async()=>{
   const store=new Map(),writes=[];
   const worker={dead:false,close(){},request:async(op,fields)=>{

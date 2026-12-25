@@ -343,6 +343,11 @@ class Controller {
       require('./usage-log.cjs').recordUsage(this.c.globalState,entry);
     }catch{/* usage tracking must never affect the conversation */}
   }
+  async openSettingsWindow(){
+    if(this._disposed)return;
+    try{await this.account().openSettings();}
+    catch{this.error='Preview settings could not be opened.';this.post();}
+  }
   async openUsage(){
     if(this._disposed)return;
     const epoch=this.historyEpoch,initialView=this.view;
@@ -703,7 +708,8 @@ function activate(c) {
   c.subscriptions.push(h,vscode.window.registerWebviewViewProvider('sleepycoderust.chat',h,{webviewOptions:{retainContextWhenHidden:false}}),
     vscode.workspace.registerTextDocumentContentProvider('sleepycode-edit-preview',{provideTextDocumentContent:u=>h.previewTexts.get(u.toString())||''}));
   for(const id of ['sleepycoderust.openChat','sleepycoderust.focus'])reg(id,()=>vscode.commands.executeCommand('sleepycoderust.chat.focus'));
-  for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow'])reg(id,()=>h.accountAction('account'));
+  reg('sleepycoderust.settings',()=>h.openSettingsWindow());
+  reg('sleepycoderust.settingsWindow',()=>h.accountAction('account'));
   for(const action of ['signIn','signOut','selectModel'])reg('sleepycoderust.'+action,()=>h.accountAction(action));
   reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.threadHistory',()=>h.historyAction('choose'));reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
   reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.newConversation',()=>h.newConversation());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());reg('sleepycoderust.attachFiles',()=>h.refs().choose());

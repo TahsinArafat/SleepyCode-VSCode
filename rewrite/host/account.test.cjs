@@ -38,7 +38,7 @@ async function until(fn) {
   assert.fail('synthetic operation did not reach expected checkpoint');
 }
 function fixture(t,opts={}) {
-  let f={time:WHEN,record:opts.saved,reads:[],writes:[],deletes:[],events:[],wire:[],picks:[],browser:[],waits:[],memento:[],hooks:{...opts.hooks}};
+  let f={time:WHEN,record:opts.saved,reads:[],writes:[],deletes:[],events:[],wire:[],picks:[],browser:[],waits:[],memento:[],commands:[],hooks:{...opts.hooks}};
   const m=new Map(opts.hint===undefined?[]:[[HINT,opts.hint]]);
   const events=new Set();
   f.vaultEvents=[];f.warnings=[];f.observers=events;
@@ -48,6 +48,7 @@ function fixture(t,opts={}) {
   const v={
     Uri:{parse:(s,strict)=>{assert.equal(strict,true);return {toString:()=>s};}},
     env:{openExternal:async url=>{f.browser.push(url.toString());return f.hooks.browser?f.hooks.browser(url):true;}},
+    commands:{executeCommand:async(id,...args)=>{f.commands.push([id,...args]);return f.hooks.command?f.hooks.command(id,...args):true;}},
     window:{showQuickPick:async(items,options)=>{
       f.picks.push({items,options});
       return f.hooks.pick?f.hooks.pick(items,options):items.find(x=>x.id==='preview/chat');
@@ -336,6 +337,20 @@ test('unavailable menu offers retry and the malformed/oversized saved pair can b
   assert.ok(f.picks[0].items.some(i=>i.label==='Retry connection'));
   assert.equal(await f.a.signOut(),true);assert.equal(f.record,undefined);
   assert.deepEqual(codes(f),[]);
+});
+
+test('account menu offers preview settings that open the native Settings editor filtered to the preview',async t=>{
+  const f=fixture(t,{hint:true,saved:packedScoped(VAULT_A),hooks:{pick:items=>items.find(x=>x.id==='settings')}});
+  await f.a.ready();
+  assert.equal(f.a.snapshot().status,'signedIn');
+  assert.equal(await f.a.menu(),true);
+  assert.ok(f.picks[0].items.some(i=>i.label==='Open preview settings…'));
+  assert.deepEqual(f.commands,[['workbench.action.openSettings','sleepycoderust']]);
+  // Direct openSettings works without ready state and fails closed without a command surface.
+  const g=fixture(t,{hooks:{command:id=>{assert.equal(id,'workbench.action.openSettings');}}});
+  assert.equal(await g.a.openSettings(),true);
+  assert.equal(g.a.openSettings.length,0);
+  noSurfaceLeak(f);
 });
 
 test('browser retries coalesce while the initial external opener is pending',async t=>{

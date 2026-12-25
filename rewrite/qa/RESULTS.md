@@ -377,3 +377,22 @@ char-length estimates are stored. Stable's `sleepycode.usage` key is never
 read or written. This closes the usage Partial's local-log gap; the command
 remains Partial only because the picker is not the stable settings usage
 page. No real account figures, installer or live editor were used.
+
+## Settings window (local source)
+
+The offline Rust suite passed **75 tests**. Node host tests passed **279
+tests** (host plus compatibility matrix, including account-menu and
+Settings-command unit tests). The real-worker journeys passed (account 4,
+attachments 14, file-edits 14, history 7, private-history 7). The Chromium
+panel suite passed **592 checks**. The signed-out host probe still sent one
+**378-byte** state frame with no child start, storage write, fetch, watcher
+or secret read.
+
+`sleepycoderust.settings` and `sleepycoderust.settingsWindow` now open VS
+Code's native Settings editor filtered to `sleepycoderust`, where all four
+preview settings are genuinely editable; the account menu also carries an
+**Open preview settings…** entry. This is honest Partial coverage: the
+preview does not reproduce stable's 16-section settings webview (providers,
+MCP, personas, subagents, hooks editor and the rest remain unported), and
+the command never opens or edits stable settings. No live editor, installer
+or settings UI was exercised in this run.

@@ -688,10 +688,10 @@ class Account {
       const choices=this.#flow
         ? [btn('Open sign-in page','open'),btn('Cancel sign-in','cancel')]
         : this.#session
-          ? [btn('Choose a model','model'),btn('Refresh account','retry'),btn('Sign out of this extension','out')]
+          ? [btn('Choose a model','model'),btn('Refresh account','retry'),btn('Open preview settings…','settings'),btn('Sign out of this extension','out')]
           : this.#status==='unavailable'
-            ? [btn('Sign in with SleepyAI','in'),btn('Retry connection','retry'),btn('Remove saved account from this extension','out')]
-            : [btn('Sign in with SleepyAI','in')];
+            ? [btn('Sign in with SleepyAI','in'),btn('Retry connection','retry'),btn('Open preview settings…','settings'),btn('Remove saved account from this extension','out')]
+            : [btn('Sign in with SleepyAI','in'),btn('Open preview settings…','settings')];
       const pick=await abortable(this.#v.window.showQuickPick(choices,{title:'SleepyCode · SleepyAI account'}),s.signal);
       if(!this.#current(s))return false;
       switch(pick?.id){
@@ -701,9 +701,22 @@ class Account {
         case 'retry':return this.#retry();
         case 'out':return this.confirmSignOut();
         case 'in':return this.signIn();
+        case 'settings':return this.openSettings();
         default:return false;
       }
     }catch{return false;}finally{this.#menu=false;}
+  }
+  // The preview's settings window is VS Code's native Settings editor,
+  // filtered to this extension, so every preview setting (archiveHistory,
+  // systemNotifications, memoryContext, trackUsage) is genuinely editable.
+  // It never opens or edits the stable extension's settings.
+  async openSettings() {
+    try {
+      const run = this.#v.commands?.executeCommand;
+      if (typeof run !== 'function') return false;
+      await run('workbench.action.openSettings', 'sleepycoderust');
+      return true;
+    } catch { return false; }
   }
   async #leave(detail) {
     if(this.#disposed)return false;

@@ -68,6 +68,14 @@ test('new command targets exist, current gaps have no unreviewed successor and u
   assert.deepEqual(clear.slice(1,3),['Different: never alias','\x60threads\x60']);
   assert.match(clear[3],/do \*\*not\*\* map to Rust/);
   for(const k of ['settings','settingsWindow'])assert.equal(commands.find(r=>code(r[0])===k)[1],'Partial');
+  const setRow=commands.find(r=>code(r[0])==='settings');
+  const swRow=commands.find(r=>code(r[0])==='settingsWindow');
+  assert.match(setRow[3],/native Settings editor filtered to/);assert.match(setRow[3],/all four preview settings/);
+  assert.match(setRow[3],/never opens or edits stable settings/);
+  assert.match(swRow[3],/Open preview settings/);assert.match(swRow[3],/not a new full settings window/);
+  const acct=fs.readFileSync(path.join(root,'rewrite/host/account.cjs'),'utf8');
+  assert.ok(acct.includes("'workbench.action.openSettings', 'sleepycoderust'"),'native settings filtered to preview');
+  assert.ok(acct.includes('Open preview settings…'),'menu entry');
 });
 test('every stable shortcut has an equivalent view-scoped Rust binding and per-action semantics',()=>{
   for(const [action,,,when] of legacy.bindings){
