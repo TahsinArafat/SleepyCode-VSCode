@@ -316,3 +316,25 @@ test('Controller Agents command is presentation-scoped, single-flight, and start
   assert.match(infos.at(-1),/starts nothing/);
   h.dispose();
 });
+test('Controller Worktrees command is presentation-scoped and single-flight',async()=>{
+  const picks=[],infos=[];
+  const {EventEmitter}=require('node:events'),{PassThrough}=require('node:stream');
+  const fakeSpawn=()=>{
+    const child=new EventEmitter();
+    child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();
+    child.kill=()=>{};
+    process.nextTick(()=>{child.stdout.write('worktree /repo/main\nHEAD abcdef0123456789\nbranch refs/heads/main\n');child.stdout.end();child.emit('close',0);});
+    return child;
+  };
+  const v={version:'1.99.0',env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:'/repo',toString:()=>'file:///repo'}}],getConfiguration:()=>({get:(k,f)=>f})},
+    window:{state:{focused:false},showInformationMessage:async m=>{infos.push(m);},showQuickPick:async items=>{picks.push(items);return undefined;}}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+  const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined},gitSpawn:fakeSpawn});
+  h.syncPrivacy=()=>false;
+  await Promise.all([h.openWorktrees(),h.openWorktrees()]);
+  assert.equal(picks.length,1,'overlapping Worktrees commands share one listing');
+  assert.ok(picks[0].some(r=>/main/.test(r.description)));
+  assert.ok(!JSON.stringify(picks[0]).includes('/repo/'),'rows carry no full paths');
+  assert.equal(h.worktreesRun,null);
+  h.dispose();
+});

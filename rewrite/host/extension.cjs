@@ -366,6 +366,17 @@ class Controller {
       if(this.isPresentation(epoch))this.error='The repository index could not be summarized.';this.post();
     }finally{if(this.indexRun?.epoch===epoch)this.indexRun=null;}
   }
+  async openWorktrees(){
+    if(this._disposed||this.worktreesRun)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    this.worktreesRun={epoch,view:initialView};
+    try{
+      await require('./worktrees.cjs').showWorktrees(this.v,{signal:this.privacyAbort.signal,spawn:this.deps.gitSpawn,
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.worktreesRun?.epoch===epoch});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='Worktrees could not be listed.';this.post();
+    }finally{if(this.worktreesRun?.epoch===epoch)this.worktreesRun=null;}
+  }
   post(extra={}){
     if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
@@ -646,6 +657,7 @@ function activate(c) {
   reg('sleepycoderust.memory',()=>h.openMemoryFile());
   reg('sleepycoderust.index',()=>h.openIndex());
   reg('sleepycoderust.agents',()=>h.openAgents());
+  reg('sleepycoderust.worktrees',()=>h.openWorktrees());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};

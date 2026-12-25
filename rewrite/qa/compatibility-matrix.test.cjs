@@ -210,6 +210,22 @@ test('agents roster is partial and read-only; custom agents are never imported',
   assert.ok(pkg.includes("'rewrite/host/agents.cjs'"),'packaged: agents.cjs');
   assert.ok(pkg.includes("'rewrite/host/agent-profiles.cjs'"),'packaged: agent-profiles.cjs');
 });
+test('worktrees listing is read-only with fixed git argv and sanitized environment',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'worktrees'),'contributed: worktrees');
+  const row=commands.find(r=>code(r[0])==='worktrees');
+  assert.equal(row[1],'Partial');assert.equal(code(row[2]),'worktrees');
+  assert.match(row[3],/read-only/);assert.match(row[3],/not available in the preview/);
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const w=fs.readFileSync(path.join(root,'rewrite/host/worktrees.cjs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.worktrees'),'registered: worktrees');
+  assert.ok(w.includes("'worktree', 'list', '--porcelain'"),'fixed list argv');
+  assert.ok(w.includes('GIT_TERMINAL_PROMPT'),'sanitized git environment');
+  assert.ok(!w.includes("'worktree', 'add'")&&!w.includes("'worktree', 'remove'")&&!w.includes("'merge'"),'no create/remove/merge');
+  assert.ok(w.includes('trustedRoot'),'trusted local workspace only');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  assert.ok(pkg.includes("'rewrite/host/worktrees.cjs'"),'packaged: worktrees.cjs');
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;
