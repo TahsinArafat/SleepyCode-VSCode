@@ -63,7 +63,7 @@ test('new command targets exist, current gaps have no unreviewed successor and u
       if(scope==='Equivalent action'){assert.equal(old,direct);sameIntent.push(old);}
     }
   }
-  assert.deepEqual(sameIntent,['openChat','focus','signIn']);
+  assert.deepEqual(sameIntent,['openChat','focus','signIn','openLogs','saveHeapSnapshot']);
   const clear=commands.find(r=>code(r[0])==='clear');
   assert.deepEqual(clear.slice(1,3),['Different: never alias','\x60threads\x60']);
   assert.match(clear[3],/do \*\*not\*\* map to Rust/);
@@ -94,6 +94,25 @@ test('a dedicated nondestructive New Conversation command is contributed beside 
   const clear=commands.find(r=>code(r[0])==='clear');
   assert.deepEqual(clear.slice(1,3),['Different: never alias','\x60threads\x60']);
   assert.match(clear[3],/do \*\*not\*\* map to Rust/);
+});
+test('diagnostics commands exist with preview-scoped semantics and never reuse the stable log ring',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  for(const id of ['openLogs','copyLogs','copyMemoryReport','saveHeapSnapshot'])
+    assert.ok(ids.has(current+id),'contributed: '+id);
+  const row=id=>commands.find(r=>code(r[0])===id);
+  assert.equal(row('openLogs')[1],'Equivalent action');assert.equal(row('saveHeapSnapshot')[1],'Equivalent action');
+  assert.equal(row('copyLogs')[1],'Partial');assert.equal(row('copyMemoryReport')[1],'Partial');
+  assert.match(row('openLogs')[3],/not the stable log channel/);
+  assert.match(row('copyLogs')[3],/message text, credentials/);
+  assert.match(row('copyMemoryReport')[3],/not a whole-editor/);
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const d=fs.readFileSync(path.join(root,'rewrite/host/diagnostics.cjs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.openLogs'),'registered: openLogs');
+  assert.ok(h.includes('sleepycoderust.copyLogs'),'registered: copyLogs');
+  assert.ok(h.includes('sleepycoderust.copyMemoryReport'),'registered: copyMemoryReport');
+  assert.ok(h.includes('sleepycoderust.saveHeapSnapshot'),'registered: saveHeapSnapshot');
+  assert.ok(d.includes("'sleepycoderust.extensionLogs'"),'preview ring key');
+  assert.ok(!d.includes('sleepycode.extensionLogs'),'must not reuse the stable ring key');
 });
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');

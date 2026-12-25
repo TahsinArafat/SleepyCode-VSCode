@@ -31,6 +31,12 @@ class Controller {
   }
   refs(){if(!this.fileRefs)this.fileRefs=new (require('./file-controls.cjs').FileControls)(this);return this.fileRefs;}
   plans(){if(!this.filePlans)this.filePlans=new (require('./file-proposals.cjs').FileProposals)(this);return this.filePlans;}
+  diag(){if(!this.diagnostics)this.diagnostics=new (require('./diagnostics.cjs').Diagnostics)(this,this.deps.diagnostics||{});return this.diagnostics;}
+  log(level,event,detail){try{this.diag().log(level,event,detail);}catch{}}
+  showLogs(){this._diagExplicit=true;try{this.diag().openLogs();}catch{}}
+  async copyLogs(){this._diagExplicit=true;await this.diag().copyLogs();}
+  async copyMemoryReport(){this._diagExplicit=true;await this.diag().copyMemoryReport();}
+  async saveHeapSnapshot(){this._diagExplicit=true;await this.diag().saveHeapSnapshot();}
   // This UUID is a presentation receipt only. The durable secret-store ID never leaves the host.
   syncPrivacy(){
     if(this._disposed)return false;
@@ -338,13 +344,13 @@ class Controller {
     Promise.resolve(this.view.webview.postMessage({type:'partial',streamId:job.id,partial:job.partial||'',historyViewId:this.historyViewId,historyEpoch:this.historyEpoch}))
       .catch(()=>{}).finally(()=>this.afterPost(ticket));
   }
-  killCore(){clearTimeout(this.idle);this.idle=null;if(this.worker){this.worker.close();this.worker=null;}}
+  killCore(){clearTimeout(this.idle);this.idle=null;if(this.worker){this.worker.close();this.worker=null;this.log('info','core.stopped');}}
   rest(){clearTimeout(this.idle);if(this.worker&&!this.job){this.idle=setTimeout(()=>this.killCore(),30000);this.idle.unref?.();}}
   async boot(){
     clearTimeout(this.idle);
     if(this.worker&&!this.worker.dead)return this.worker;
     const b=this.deps.bridge||require('./bridge.cjs');
-    const worker=new b.Bridge(this.deps.bin||b.executable(this.c.extensionPath));this.worker=worker;
+    const worker=new b.Bridge(this.deps.bin||b.executable(this.c.extensionPath));this.worker=worker;this.log('info','core.started');
     if(this.base.entries.length||this.base.omitted)await worker.request('restore',{entries:this.base.entries,omitted:this.base.omitted});
     return worker;
   }
@@ -560,7 +566,7 @@ class Controller {
       if(this.view===view&&view.visible===false){this.foldersWatch?.dispose();this.foldersWatch=undefined;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.post();}else if(this.view===view){this.watchWorkspace();}
     }));
   }
-  dispose(){this._disposed=true;this.privacyAbort.abort();this.foldersWatch?.dispose();this.closeEditTabs?.();this.closeEditTabs=null;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;}
+  dispose(){this._disposed=true;this.privacyAbort.abort();this.foldersWatch?.dispose();this.closeEditTabs?.();this.closeEditTabs=null;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;this.diagnostics?.dispose();}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
@@ -575,6 +581,7 @@ function activate(c) {
   reg('sleepycoderust.prepareFileEdits',()=>h.refs().choose('proposeEdits'));
   reg('sleepycoderust.reviewFileEdits',()=>{const p=h.filePlans?.summary();if(p)return h.filePlans.review(p.id);});
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
+  for(const id of ['sleepycoderust.openLogs','sleepycoderust.copyLogs','sleepycoderust.copyMemoryReport','sleepycoderust.saveHeapSnapshot'])reg(id,()=>h[id.slice('sleepycoderust.'.length)]());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};

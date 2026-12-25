@@ -48,10 +48,10 @@ Left IDs are under `sleepycode.`; targets, wherever present, are under `sleepyco
 | `checkpoints` | Not supported | — | Editor Undo on a reviewed change does not restore a historical Git tree or a conversation snapshot. |
 | `signIn` | Equivalent action | `signIn` | Starts SleepyAI browser consent for the preview itself. Never copies the stable sign-in or credentials. |
 | `settingsWindow` | Partial | `settingsWindow` | Opens the same account/model menu as Rust Settings, not a new full settings window. |
-| `openLogs` | Not supported | — | No matching extension-specific log command. Editor host diagnostics are a different facility. |
-| `copyLogs` | Not supported | — | No one-click export of legacy logs; do not silently copy transcripts or secrets to the clipboard. |
-| `copyMemoryReport` | Not supported | — | No equivalent one-click memory report. A core benchmark is not a whole-process report. |
-| `saveHeapSnapshot` | Not supported | — | No automatic or one-click heap capture. Snapshots may contain private material and can pause the editor. |
+| `openLogs` | Equivalent action | `openLogs` | Shows the preview's own `SleepyCode Rust` output channel. It is not the stable log channel and does not read stable's persisted log ring. |
+| `copyLogs` | Partial | `copyLogs` | Copies the preview lifecycle ring (bounded to 400 entries) with a version header. Fixed labels only: message text, credentials, account identity and path-shaped details are dropped before writing. Falls back to the output panel when the clipboard is unavailable. |
+| `copyMemoryReport` | Partial | `copyMemoryReport` | Copies a preview extension-host report: process totals, heap spaces, forced-GC reclaimed figure, activation baseline attribution and the preview's own bounded retainer counts. It is not a whole-editor or stable-process report. Falls back to the output panel when the clipboard is unavailable. |
+| `saveHeapSnapshot` | Equivalent action | `saveHeapSnapshot` | Asks before writing, then writes a V8 heap snapshot of the extension host to the file the user chooses. The snapshot holds full object contents, so the choice of destination stays explicit. |
 
 ## Keyboard shortcuts
 

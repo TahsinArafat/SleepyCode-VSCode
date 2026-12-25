@@ -142,3 +142,24 @@ unsent text and staged attachments; Copy Last Reply copies only the current
 visible completed reply; shortcut help opens a local dialog. These are mocked
 editor/keyboard checks — no live VS Code keyboard test, installer or published
 package was made in this run.
+
+## Diagnostics commands (local source)
+
+The offline Rust suite passed **71 tests**. Node host tests passed **200 tests**
+and the compatibility matrix **7 tests**; the real-worker journeys (account,
+attachments, file edits, history) passed **4 tests** and the private-history
+journey **7 tests**. The Chromium panel suite passed **592 checks**. The
+signed-out host probe still sent one **378-byte** state frame with no child
+start, storage write, fetch, watcher or secret read, and a 9,200-byte shell.
+
+The preview now contributes `openLogs`, `copyLogs`, `copyMemoryReport` and
+`saveHeapSnapshot` under `sleepycoderust.*`. Logs use a preview-scoped
+400-entry ring (`sleepycoderust.extensionLogs`) whose details drop message
+text, credentials, account identity and path-shaped values before writing; the
+output channel is `SleepyCode Rust`. The memory report covers the extension
+host only (process totals, heap spaces, forced-GC reclaimed figure, activation
+baseline) and the preview's bounded retainer counts — not a whole-editor or
+stable-process report. Heap snapshots ask before writing and record only the
+chosen file name. Ordinary chat and session-only mode do not touch the
+persisted ring; it is read or flushed only after an explicit diagnostics
+command. No installer or live editor was used in this run.

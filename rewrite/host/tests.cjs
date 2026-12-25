@@ -102,4 +102,106 @@ test('New Conversation prompts for a name and creates a named thread beside the 
     denied.view=view;await denied.newConversation();
     assert.match(denied.notice,/Sign in to SleepyAI/);denied.dispose();
   }finally{await rm(d,{recursive:true,force:true});}
+});const {Diagnostics,LOG_KEY,sanitizeDetail,sanitizeEntry,formatMemoryReport,formatMemoryLine,captureBaseline,attributableBytes,acquireGc,heapAfterCollection}=require('./diagnostics.cjs');
+function diagHost(){const store=new Map(),lines=[],shown=[];const channel={appendLine:t=>lines.push(t),show:arg=>shown.push(arg),dispose(){}};const ctx={globalState:{get:(k,d)=>store.has(k)?store.get(k):d,update:async(k,v)=>{store.set(k,v);}},extension:{packageJSON:{version:'0.17.1'}}};const v={version:'1.99.0',window:{createOutputChannel:name=>{assert.equal(name,'SleepyCode Rust');return channel;}}};return{ctx,v,store,lines,shown};}
+test('diagnostics ring is preview-scoped, bounded, and drops credential-shaped detail',async()=>{
+  const {ctx,v,store,lines}=diagHost();const host={c:ctx,v,_disposed:false,_diagExplicit:true};
+  const d=new Diagnostics(host,{memoryUsage:()=>({heapUsed:100,heapTotal:200,rss:300,external:4,arrayBuffers:5}),heapSpaces:()=>[{space_name:'old_space',space_used_size:50}]});
+  assert.equal(LOG_KEY,'sleepycoderust.extensionLogs');assert.ok(!LOG_KEY.startsWith('sleepycode.'));
+  d.log('info','core.started');d.log('info','chat.sent','7 fixture chars');
+  d.log('info','bad event with spaces');d.log('debug','core.started');
+  d.log('error','perf.heap.snapshot.failed','api_key=sk-live-1234567890abcdef');
+  d.log('info','chat.sent','see /Users/alice/private/notes.md');
+  d.log('info','chat.sent','https://example.com/?token=abcdef123456');
+  assert.deepEqual(d.entries().map(e=>e.event),['core.started','chat.sent','perf.heap.snapshot.failed','chat.sent','chat.sent']);
+  assert.equal(d.entries()[0].detail,undefined);assert.equal(d.entries()[1].detail,'7 fixture chars');
+  assert.equal(d.entries()[2].detail,undefined);assert.equal(d.entries()[3].detail,undefined);assert.equal(d.entries()[4].detail,undefined);
+  assert.equal(sanitizeDetail('ok fixture detail'),'ok fixture detail');
+  assert.equal(sanitizeDetail('/tmp/x.txt'),undefined);
+  assert.equal(sanitizeEntry({timestamp:1,level:'info',event:'core.started',detail:'Bearer abcdef'}).detail,undefined);
+  for(let i=0;i<410;i++)d.log('info','perf.tick',String(i));
+  assert.equal(d.entries().length,400);assert.equal(d.entries().at(-1).detail,'409');
+  await d.flush();assert.equal(store.get(LOG_KEY).length,400);
+  assert.ok(lines.length>=5);assert.ok(!lines.join('\n').includes('sk-live'));
+  const text=d.text();assert.match(text,/SleepyCode Rust 0\.17\.1/);assert.ok(!text.includes('sk-live'));
+  d.dispose();
+});
+test('copy and open diagnostics use the preview output channel and fall back on clipboard failure',async()=>{
+  const {ctx,v,store,lines,shown}=diagHost();
+  const writes=[];let fail=false;
+  v.env={clipboard:{writeText:async t=>{if(fail)throw Error('no clip');writes.push(t);}}};
+  const infos=[],warns=[];v.window.showInformationMessage=async m=>{infos.push(m);};v.window.showWarningMessage=async m=>{warns.push(m);};
+  const host={c:ctx,v,_disposed:false,base:{entries:[{role:'user',text:'hi'}],omitted:2},job:null,named:null,previewTexts:new Map()};
+  const d=new Diagnostics(host,{memoryUsage:()=>({heapUsed:1048576,heapTotal:2097152,rss:3145728,external:0,arrayBuffers:0}),heapSpaces:()=>[{space_name:'old_space',space_used_size:524288}],gc:{collect:()=>true}});
+  d.log('info','core.started');
+  await d.copyLogs();assert.match(writes.at(-1),/core\.started/);assert.match(infos.at(-1),/Copied 1 log lines/);
+  await d.copyMemoryReport();const report=writes.at(-1);
+  assert.match(report,/SleepyCode Rust memory report/);assert.match(report,/heap used/);assert.match(report,/after GC/);assert.match(report,/Attribution \(the host is one process/);
+  assert.match(formatMemoryLine(d.snapshot(true)),/heap 1\.0MB/);
+  fail=true;await d.copyLogs();assert.match(warns.at(-1),/Could not copy the log/);assert.ok(lines.join('\n').includes('core.started'));
+  d.openLogs();assert.deepEqual(shown,[true,true]);
+  d.dispose();
+});
+test('memory report accounts the bounded preview state, not stable projects or transcripts',async()=>{
+  const {ctx,v}=diagHost();
+  const host={c:ctx,v,_disposed:false,base:{entries:[{role:'user',text:'abcd'},{role:'assistant',text:'xyz'}],omitted:5},job:{},named:null,previewTexts:new Map([['a',1]]),worker:{dead:false},threadBook:null,archivePending:2};
+  const d=new Diagnostics(host,{memoryUsage:()=>({heapUsed:2097152,heapTotal:4194304,rss:6291456,external:1048576,arrayBuffers:0}),heapSpaces:()=>[{space_name:'old_space',space_used_size:1048576},{space_name:'code_space',space_used_size:524288}]});
+  const snap=d.snapshot(true);
+  assert.equal(snap.retainers.projects,0);assert.equal(snap.retainers.conversations,0);assert.equal(snap.retainers.items,2);
+  assert.equal(snap.retainers.stateBytes,7);assert.equal(snap.retainers.activeRuns,1);
+  assert.equal(snap.containers.previewTexts,1);assert.equal(snap.containers.hasWorker,1);assert.equal(snap.containers.archivePending,2);
+  const text=formatMemoryReport(snap,{at:0,note:'fixture'});
+  assert.match(text,/2 items/);assert.match(text,/transcript/);assert.doesNotMatch(text,/reactItems [0-9]/);
+  const base=captureBaseline({heapUsed:100,rss:200});assert.equal(attributableBytes(base,250),150);assert.equal(attributableBytes(base,50),0);
+  assert.equal(heapAfterCollection({collect:()=>false},()=>9),undefined);
+  const gc=acquireGc({setFlagsFromString:()=>{},runInNewContext:()=>'gc-fn'});assert.equal(gc,undefined);
+  d.dispose();
+});
+test('heap snapshot asks first, writes only the chosen file name into the ring, and reveals on request',async()=>{
+  const dir=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-heap-')));
+  try{
+  const {ctx,v}=diagHost();const target={fsPath:path.join(dir,'heapsnapshot.heapsnapshot')};
+  let warns=[],saves=[],infos=[],shownErr=[],execs=[];
+  v.Uri={file:p=>({fsPath:p})};v.commands={executeCommand:async(...a)=>{execs.push(a);}};
+  v.window.showWarningMessage=async(m,o,btn)=>{warns.push([m,o,btn]);return 'Write snapshot';};
+  v.window.showSaveDialog=async opts=>{saves.push(opts);return target;};
+  v.window.showInformationMessage=async(m,btn)=>{infos.push([m,btn]);return 'Reveal';};
+  v.window.showErrorMessage=async m=>{shownErr.push(m);};
+  const host={c:ctx,v,_disposed:false};
+  const d=new Diagnostics(host,{memoryUsage:()=>({heapUsed:1048576,heapTotal:2097152,rss:3145728,external:0,arrayBuffers:0}),heapSpaces:()=>[]});
+  await d.saveHeapSnapshot();
+  assert.equal(warns.length,1);assert.match(warns[0][0],/pauses the extension host/);assert.equal(warns[0][2],'Write snapshot');
+  assert.equal(saves.length,1);assert.match(saves[0].defaultUri.fsPath,/sleepycoderust-heap-/);
+  assert.match(saves[0].title,/SleepyCode Rust heap snapshot/);
+  assert.equal(infos.length,1);assert.match(infos[0][0],/heapsnapshot\.heapsnapshot/);assert.deepEqual(execs,[['revealFileInOS',target]]);
+  const ev=d.entries().find(e=>e.event==='perf.heap.snapshot');assert.ok(ev);assert.equal(ev.detail,'heapsnapshot.heapsnapshot');
+  assert.ok(!JSON.stringify(d.entries()).includes(dir));
+  // Cancel path: no save dialog, no ring entry.
+  const before=d.entries().length;v.window.showWarningMessage=async()=>undefined;
+  await d.saveHeapSnapshot();assert.equal(saves.length,1);assert.equal(d.entries().length,before);
+  d.dispose();
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Controller forwards diagnostics commands and logs core lifecycle without message text',async()=>{
+  const writes=[],lines=[],shown=[],clip=[];const store=new Map();
+  const channel={appendLine:t=>lines.push(t),show:a=>shown.push(a),dispose(){}};
+  const seen={save:null,warn:null,info:[]};
+  const v={version:'1.99.0',env:{clipboard:{writeText:async t=>{clip.push(t);}}},Uri:{file:p=>({fsPath:p}),joinPath:(b,...p)=>({fsPath:path.join(b?.fsPath||'',...p),toString:()=>'file://'+path.join(b?.fsPath||'',...p)})},
+    workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',toString:()=>'file:///fictional/project'}}],getConfiguration:()=>({get:()=>false})},
+    window:{createOutputChannel:()=>channel,showWarningMessage:async()=>undefined,showInformationMessage:async m=>{seen.info.push(m);},showTextDocument:async()=>({}),showSaveDialog:async opts=>{seen.save=opts;return null;}},
+    commands:{registerCommand:()=>({dispose(){}}),executeCommand:async()=>true}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,def)=>store.has(k)?store.get(k):def,update:async(k,val)=>{store.set(k,val);}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+  const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined}});
+  h.diag().log('info','core.started');
+  assert.equal(h.diagnostics.entries().length,1);
+  h.showLogs();assert.deepEqual(shown,[true]);
+  await h.copyLogs();assert.match(clip.at(-1),/core\.started/);
+  await h.copyMemoryReport();assert.match(clip.at(-1),/SleepyCode Rust memory report/);
+  await h.saveHeapSnapshot();assert.equal(seen.save,null);
+  // Worker lifecycle logging goes through the same safe ring.
+  let closed=0;h.worker={close(){closed++;},dead:false};h.killCore();assert.equal(closed,1);
+  assert.ok(h.diagnostics.entries().some(e=>e.event==='core.stopped'));
+  await h.diagnostics.flush();assert.ok(store.has('sleepycoderust.extensionLogs'));
+  assert.ok(!store.has('sleepycode.extensionLogs'));
+  h.dispose();
 });

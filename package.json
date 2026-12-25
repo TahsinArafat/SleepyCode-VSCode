@@ -128,6 +128,22 @@
       {
         "command": "sleepycoderust.threadHistory",
         "title": "SleepyCode Rust: Search or Export the Current Named Thread"
+      },
+      {
+        "command": "sleepycoderust.openLogs",
+        "title": "SleepyCode Rust: Show Logs"
+      },
+      {
+        "command": "sleepycoderust.copyLogs",
+        "title": "SleepyCode Rust: Copy Logs"
+      },
+      {
+        "command": "sleepycoderust.copyMemoryReport",
+        "title": "SleepyCode Rust: Copy Memory Report"
+      },
+      {
+        "command": "sleepycoderust.saveHeapSnapshot",
+        "title": "SleepyCode Rust: Save Heap Snapshot"
       }
     ],
     "keybindings": [
