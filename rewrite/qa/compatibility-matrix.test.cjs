@@ -261,6 +261,25 @@ test('checkpoints capture/list/restore uses preview refs and always confirms res
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/checkpoints.cjs'"),'packaged: checkpoints.cjs');
 });
+test('marketplace is a bounded preview installer with confirmation and containment',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'marketplace'),'contributed: marketplace');
+  const row=commands.find(r=>code(r[0])==='marketplace');
+  assert.equal(row[1],'Partial');assert.equal(code(row[2]),'marketplace');
+  assert.match(row[3],/modal confirmation/);assert.match(row[3],/never loaded into model context/);
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const m=fs.readFileSync(path.join(root,'rewrite/host/marketplace.cjs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.marketplace'),'registered: marketplace');
+  assert.ok(m.includes('MAX_DOWNLOAD_FILES = 200'),'bounded file cap');
+  assert.ok(m.includes('MAX_DOWNLOAD_BYTES'),'bounded byte cap');
+  assert.ok(m.includes('containedPath'),'containment-checked writes');
+  assert.ok(m.includes('Install skill'),'modal install confirmation');
+  assert.ok(m.includes('Uninstall skill'),'modal uninstall confirmation');
+  assert.ok(!m.includes('sleepycode.skillSources'),'must not reuse the stable source table');
+  assert.ok(!m.includes('skillsPromptBlock'),'must not inject skill bodies into prompts');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  assert.ok(pkg.includes("'rewrite/host/marketplace.cjs'"),'packaged: marketplace.cjs');
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;

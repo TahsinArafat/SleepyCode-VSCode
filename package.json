@@ -176,6 +176,10 @@
       {
         "command": "sleepycoderust.checkpoints",
         "title": "SleepyCode Rust: Checkpoints"
+      },
+      {
+        "command": "sleepycoderust.marketplace",
+        "title": "SleepyCode Rust: Marketplace"
       }
     ],
     "keybindings": [

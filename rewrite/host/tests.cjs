@@ -375,3 +375,19 @@ test('Controller Checkpoints command is presentation-scoped and single-flight',a
   assert.equal(h.checkpointsRun,null);
   h.dispose();
 });
+test('Controller Marketplace command is presentation-scoped and single-flight',async()=>{
+  const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-market-ctl-')));
+  try{
+    const picks=[],infos=[];
+    const v={version:'1.99.0',env:{},workspace:{isTrusted:false,workspaceFolders:[],getConfiguration:()=>({get:(k,f)=>f})},
+      window:{state:{focused:false},showInformationMessage:async m=>{infos.push(m);},showQuickPick:async items=>{picks.push(items);return items[0];},showInputBox:async()=>undefined,showWarningMessage:async()=>undefined}};
+    const ctx={storageUri:{scheme:'file',fsPath:path.join(d,'storage')},globalStorageUri:{fsPath:d},extensionPath:'',extensionUri:{fsPath:d},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+    const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined}});
+    h.syncPrivacy=()=>false;
+    await Promise.all([h.openMarketplace(),h.openMarketplace()]);
+    assert.equal(picks.length,1,'overlapping Marketplace commands share one viewer');
+    assert.ok(picks[0].some(r=>r.action==='install'));
+    assert.equal(h.marketplaceRun,null);
+    h.dispose();
+  }finally{await rm(d,{recursive:true,force:true});}
+});

@@ -330,3 +330,25 @@ a binary patch). Stable's per-turn capture, transcript file snapshots and
 listing says so. All git runs use fixed argv, a sanitized environment, a 30s
 timeout and a 4 MiB output cap in one trusted local folder. No real
 repository, installer or live editor was used in this run.
+
+## Marketplace (local source)
+
+The offline Rust suite passed **73 tests**. Node host tests passed **254 tests**
+(including 8 marketplace unit tests against fake fetches and temp directories,
+plus the Controller single-flight test) and the compatibility matrix **16
+tests**; the real-worker journeys passed **4 tests** and the private-history
+journey **7 tests**. The Chromium panel suite passed **592 checks**. The
+signed-out host probe still sent one **378-byte** state frame with no child
+start, storage write, fetch, watcher or secret read, and a 9,200-byte shell.
+The `host-native` fixture passed with the real release worker.
+
+The preview now contributes `sleepycoderust.marketplace`: list preview-installed
+skills, install from a GitHub reference into the preview global skills folder
+(`<provider>/<skill>`, vendor-namespaced) after modal confirmation, and
+uninstall after modal confirmation. Fetches are bounded (25k tree entries, 200
+files, 8 MiB total, 15s timeout); every written path is containment-checked,
+`..` segments are rejected before any write, and stable's skill-source table
+is never read. skillsmp search is available as a bounded projection helper,
+but the command flow is picker-based and installed SKILL.md bodies are never
+loaded into model context in the preview. No real network install, account,
+installer or live editor was used in this run.

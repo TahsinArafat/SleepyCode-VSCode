@@ -399,6 +399,17 @@ class Controller {
       if(this.isPresentation(epoch))this.error='Checkpoints could not be opened.';this.post();
     }finally{if(this.checkpointsRun?.epoch===epoch)this.checkpointsRun=null;}
   }
+  async openMarketplace(){
+    if(this._disposed||this.marketplaceRun)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    this.marketplaceRun={epoch,view:initialView};
+    try{
+      await require('./marketplace.cjs').showMarketplace(this.v,this.c,{signal:this.privacyAbort.signal,fetch:this.deps.marketplaceFetch,
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.marketplaceRun?.epoch===epoch});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='The marketplace could not be opened.';this.post();
+    }finally{if(this.marketplaceRun?.epoch===epoch)this.marketplaceRun=null;}
+  }
   post(extra={}){
     if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
@@ -682,6 +693,7 @@ function activate(c) {
   reg('sleepycoderust.worktrees',()=>h.openWorktrees());
   reg('sleepycoderust.tasks',()=>h.openTasks());
   reg('sleepycoderust.checkpoints',()=>h.openCheckpoints());
+  reg('sleepycoderust.marketplace',()=>h.openMarketplace());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};
