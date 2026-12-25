@@ -482,3 +482,24 @@ workspaces, mirroring project-memory injection. Listing reads are now
 size-capped at 256 KiB. The command remains Partial because bodies are still
 never executed or fully prompt-injected. No real network search/install,
 account, installer or live editor was used.
+
+## Diff-reviewed memory update (local source)
+
+The offline Rust suite passed **76 tests**. Node host tests passed **294
+tests** (host plus compatibility matrix, including reviewed-update flow
+tests: Apply writes, Discard cancels without a second prompt, cancelled
+input and races write nothing). The real-worker journeys passed (account
+4, attachments 14, file-edits 14, history 7, private-history 7). The
+Chromium panel suite passed **592 checks**. The signed-out host probe still
+sent one **378-byte** state frame with no child start, storage write,
+fetch, watcher or secret read.
+
+The new `sleepycoderust.updateMemory` command runs a diff-reviewed
+replacement of `.sleepycode/memory.md`: before/after documents in the
+editor under a preview scheme, explicit Apply, and a change re-check
+before writing so a concurrent edit is never overwritten (conflict →
+nothing written, with a clear message). A modal fallback covers hosts
+without a diff surface, and Discard at the diff prompt cancels cleanly.
+Stable's model-callable memory tools remain unported (the preview has no
+tool loop); the vestigial source-cited facts store is deliberately skipped.
+No live editor diff was exercised in this run.

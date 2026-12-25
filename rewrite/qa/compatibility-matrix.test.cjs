@@ -187,7 +187,7 @@ test('project memory is partial, opt-in, and shares the workspace file without i
   assert.ok(ids.has(current+'memory'),'contributed: memory');
   const row=commands.find(r=>code(r[0])==='memory');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'memory');
-  assert.match(row[3],/memoryContext/);assert.match(row[3],/never persisted into transcript state/);
+  assert.match(row[3],/memoryContext/);assert.match(row[3],/never persisted into transcript state/);assert.match(row[3],/diff-reviewed/);
   const c=preview.contributes;
   assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'skillContext',current+'systemNotifications',current+'trackUsage']);
   const opt=c.configuration.properties[current+'memoryContext'];
@@ -196,9 +196,12 @@ test('project memory is partial, opt-in, and shares the workspace file without i
   const m=fs.readFileSync(path.join(root,'rewrite/host/memory.cjs'),'utf8');
   const rs=fs.readFileSync(path.join(root,'rewrite/core/src/session.rs'),'utf8');
   assert.ok(h.includes('sleepycoderust.memory'),'registered: memory');
+  assert.ok(h.includes('sleepycoderust.updateMemory'),'registered: updateMemory');
   assert.ok(h.includes('memory_context'),'send passes memory_context');
   assert.ok(m.includes("'.sleepycode/memory.md'")||m.includes('path.join(root,'),'shared workspace path');
   assert.ok(m.includes('memoryContext'),'preview setting key');
+  assert.ok(m.includes('updateProjectMemory')&&m.includes('Apply update'),'diff-reviewed update flow');
+  assert.ok(m.includes('sleepycoderust-memory-preview'),'preview diff scheme');
   assert.ok(rs.includes('memory_context'),'rust memory field');
   assert.ok(rs.includes('MEMORY_BYTES'),'rust memory bound');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');

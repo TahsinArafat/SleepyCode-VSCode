@@ -158,6 +158,10 @@
         "title": "SleepyCode Rust: Project Memory"
       },
       {
+        "command": "sleepycoderust.updateMemory",
+        "title": "SleepyCode Rust: Update Project Memory"
+      },
+      {
         "command": "sleepycoderust.index",
         "title": "SleepyCode Rust: Repository Index"
       },

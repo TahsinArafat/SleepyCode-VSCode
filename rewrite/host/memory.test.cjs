@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {MEMORY_RELATIVE_PATH, MAX_MEMORY_BYTES, INJECT_BYTES, memoryFsPath, trustedRoot, memoryEnabled, readProjectMemory, injectable, writeProjectMemory, openProjectMemory} = require('./memory.cjs');
+const {MEMORY_RELATIVE_PATH, MAX_MEMORY_BYTES, INJECT_BYTES, memoryFsPath, trustedRoot, memoryEnabled, readProjectMemory, injectable, writeProjectMemory, openProjectMemory, updateProjectMemory} = require('./memory.cjs');
 
 async function tmpRoot() { return fs.mkdtemp(path.join(os.tmpdir(), 'sleepy-memory-')); }
 const fileUri = p => ({scheme:'file', authority:'', fsPath:p, toString:() => 'file://' + p});
@@ -71,6 +71,61 @@ test('openProjectMemory seeds the template once and opens the document', async (
     await openProjectMemory(v);
     assert.equal(await fs.readFile(memoryFsPath(root), 'utf8'), 'user edited\n');
   } finally { await fs.rm(root, {recursive:true, force:true}); }
+});
+
+function updateHost(root, {input, applyVia, mutateDuring}) {
+  const infos = [], warns = [];
+  const v = {
+    workspace:{
+      isTrusted:true, workspaceFolders:[{uri:fileUri(root)}],
+      registerTextDocumentContentProvider: () => ({dispose(){}}),
+    },
+    env:{},
+    Uri:{parse: s => ({toString: () => s})},
+    commands:{executeCommand: async id => { assert.equal(id, 'vscode.diff'); if (mutateDuring) await mutateDuring(); return true; }},
+    window:{
+      showInputBox: async () => input,
+      showInformationMessage: async (m, ...btns) => { infos.push(m); return btns.includes('Apply update') ? applyVia : undefined; },
+      showWarningMessage: async (m, o, btn) => { warns.push([m, btn]); return btn; },
+      showTextDocument: async () => {},
+    },
+  };
+  return {v, infos, warns};
+}
+
+test('reviewed update writes only on Apply and re-checks for change races', async () => {
+  const root = await tmpRoot();
+  try {
+    await writeProjectMemory(root, 'old decision\n');
+    // Apply path.
+    let h = updateHost(root, {input:'new decision\n', applyVia:'Apply update'});
+    assert.equal((await updateProjectMemory(h.v)).status, 'updated');
+    assert.equal(await readProjectMemory(root), 'new decision');
+    // Explicit Discard at the diff prompt cancels with no write and no modal.
+    h = updateHost(root, {input:'discarded text\n', applyVia:'Discard'});
+    assert.equal((await updateProjectMemory(h.v)).status, 'cancelled');
+    assert.equal(h.warns.length, 0, 'discard never falls through to a second prompt');
+    assert.equal(await readProjectMemory(root), 'new decision');
+    // Cancelled input writes nothing.
+    h = updateHost(root, {input:undefined, applyVia:'Apply update'});
+    assert.equal((await updateProjectMemory(h.v)).status, 'cancelled');
+    assert.equal(await readProjectMemory(root), 'new decision');
+    // Unchanged input is a no-op.
+    h = updateHost(root, {input:'new decision\n', applyVia:'Apply update'});
+    assert.equal((await updateProjectMemory(h.v)).status, 'unchanged');
+    // Race: file changes during review -> conflict, no write.
+    h = updateHost(root, {input:'raced text\n', applyVia:'Apply update',
+      mutateDuring: async () => { await fs.writeFile(memoryFsPath(root), 'someone else\n'); }});
+    assert.equal((await updateProjectMemory(h.v)).status, 'conflict');
+    assert.equal(await readProjectMemory(root), 'someone else');
+  } finally { await fs.rm(root, {recursive:true, force:true}); }
+});
+
+test('update without a trusted folder writes nothing', async () => {
+  const infos = [];
+  const v = {workspace:{isTrusted:false, workspaceFolders:[]}, env:{}, window:{showInformationMessage: async m => { infos.push(m); }, showInputBox: async () => { assert.fail('must not prompt'); }}};
+  assert.equal((await updateProjectMemory(v)).status, 'no-root');
+  assert.match(infos.at(-1), /trusted local workspace/);
 });
 
 test('openProjectMemory without a trusted folder explains and creates nothing', async () => {

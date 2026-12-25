@@ -392,6 +392,11 @@ class Controller {
     try{await require('./memory.cjs').openProjectMemory(this.v);}
     catch{this.v.window.showInformationMessage?.('Project memory could not be opened. Check the workspace folder permissions.');this.post();}
   }
+  async updateMemoryFile(){
+    if(this._disposed)return;
+    try{await require('./memory.cjs').updateProjectMemory(this.v);}
+    catch{this.v.window.showInformationMessage?.('Project memory could not be updated. Check the workspace folder permissions.');this.post();}
+  }
   async openAgents(){
     if(this._disposed||this.agentsRun)return;
     const epoch=this.historyEpoch,initialView=this.view;
@@ -777,6 +782,7 @@ function activate(c) {
   reg('sleepycoderust.testSystemNotification',()=>h.testSystemNotification());
   reg('sleepycoderust.usage',()=>h.openUsage());
   reg('sleepycoderust.memory',()=>h.openMemoryFile());
+  reg('sleepycoderust.updateMemory',()=>h.updateMemoryFile());
   reg('sleepycoderust.index',()=>h.openIndex());
   reg('sleepycoderust.agents',()=>h.openAgents());
   reg('sleepycoderust.worktrees',()=>h.openWorktrees());
