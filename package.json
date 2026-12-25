@@ -148,6 +148,10 @@
       {
         "command": "sleepycoderust.testSystemNotification",
         "title": "SleepyCode Rust: Test System Notification"
+      },
+      {
+        "command": "sleepycoderust.usage",
+        "title": "SleepyCode Rust: Usage & Limits"
       }
     ],
     "keybindings": [

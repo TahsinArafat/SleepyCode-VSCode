@@ -186,3 +186,24 @@ allowlist now also ships `diagnostics.cjs`, `notifications.cjs`, both native
 helpers and the notification icon — `diagnostics.cjs` was previously absent
 from the allowlist and would have been missing from a built VSIX. These are
 mocked-spawn checks: no real OS toast, installer, or live editor was used.
+
+## Usage & Limits (local source)
+
+The offline Rust suite passed **72 tests** (including the new bounded usage
+projection test). Node host tests passed **211 tests** (including 5 usage
+viewer/bridge unit tests and the Controller single-flight test) and the
+compatibility matrix **9 tests**; the real-worker journeys passed **4 tests**
+and the private-history journey **7 tests**. The Chromium panel suite passed
+**592 checks**. The signed-out host probe still sent one **378-byte** state
+frame with no child start, storage write, fetch, watcher or secret read, and a
+9,200-byte shell. The `host-native` fixture passed with the real release worker.
+
+The preview now contributes `sleepycoderust.usage`: a read-only picker of the
+signed-in presentation plus balance, monthly spend/allowance, 5h/24h/7d/30d
+window costs and limits, free tokens and the rpm limit. Figures come from a
+new bounded numeric `usage` operation in the Rust account wire
+(`/api/usage?days=30`, values clamped to finite non-negative numbers with the
+dashboard `*USD` aliases); email, tier text and upstream detail never cross
+the boundary, and failures map to fixed copy. The stable local 90-day token
+log is deliberately not ported. No real account, installer or live editor was
+used in this run.

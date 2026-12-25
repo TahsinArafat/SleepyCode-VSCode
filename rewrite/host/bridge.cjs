@@ -106,7 +106,7 @@ function inference(bin,payload,signal,onPartial=()=>{},create=spawnChild){
 // owned by the account layer. This deliberately never takes a caller-supplied URL.
 function account(bin,op,args={},signal,create=spawnChild){
   const fail=code=>Object.assign(new Error('SleepyAI account operation did not complete.'),{code});
-  const fields={start:[],poll:['deviceCode'],refresh:['refreshToken'],models:['accessToken']};
+  const fields={start:[],poll:['deviceCode'],refresh:['refreshToken'],models:['accessToken'],usage:['accessToken']};
   if(!Object.hasOwn(fields,op)||!args||typeof args!=='object'||Array.isArray(args)||
     Object.keys(args).length!==fields[op].length||
     fields[op].some(k=>!Object.hasOwn(args,k)||typeof args[k]!=='string'||!args[k]||args[k].length>8192)){

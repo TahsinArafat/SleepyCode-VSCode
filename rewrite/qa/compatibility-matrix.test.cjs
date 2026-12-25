@@ -133,6 +133,27 @@ test('native notification test is preview-scoped and the setting never reuses th
   for(const f of ['rewrite/host/notifications.cjs','rewrite/host/diagnostics.cjs','native/linux/notify.sh','native/windows/notify.ps1','media/sleepycode-notification.png'])
     assert.ok(pkg.includes(f),'packaged: '+f);
 });
+test('usage is a partial preview command backed by a bounded numeric account operation',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'usage'),'contributed: usage');
+  const row=commands.find(r=>code(r[0])==='usage');
+  assert.equal(row[1],'Partial');assert.equal(code(row[2]),'usage');
+  assert.match(row[3],/read-only picker/);assert.match(row[3],/90-day token log is not ported/);
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const u=fs.readFileSync(path.join(root,'rewrite/host/usage.cjs'),'utf8');
+  const br=fs.readFileSync(path.join(root,'rewrite/host/bridge.cjs'),'utf8');
+  const rs=fs.readFileSync(path.join(root,'rewrite/core/src/account.rs'),'utf8');
+  const wire=fs.readFileSync(path.join(root,'rewrite/core/src/account/wire.rs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.usage'),'registered: usage');
+  assert.ok(u.includes("require('./threads.cjs')"),'viewer shares the scoped picker');
+  assert.ok(br.includes("usage:['accessToken']"),'bridge usage op');
+  assert.ok(rs.includes('Intent::Usage'),'rust usage dispatch');
+  assert.ok(rs.includes('https://www.sleepyai.org/api/usage?days=30'),'official usage route');
+  assert.ok(wire.includes('MAX_USAGE_NUMBER'),'bounded numeric projection');
+  assert.ok(wire.includes('alias = "balanceUSD"'),'dashboard field alias');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  assert.ok(pkg.includes("'rewrite/host/usage.cjs'"),'packaged: usage.cjs');
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;

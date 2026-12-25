@@ -303,12 +303,14 @@ impl Fixture {
         let start = self.origin.clone() + "/api/auth/oauth/device";
         let poll = self.origin.clone() + "/api/auth/oauth/device/token";
         let refresh = self.origin.clone() + "/api/auth/token/refresh";
-        let models = self.origin + "/api/v1/models";
+        let models = self.origin.clone() + "/api/v1/models";
+        let usage = self.origin + "/api/usage?days=30";
         let routes = Routes {
             start: &start,
             poll: &poll,
             refresh: &refresh,
             models: &models,
+            usage: &usage,
         };
         let client = client_builder()
             .https_only(false)
@@ -612,4 +614,53 @@ fn normalized_account_ui_fixture() {
     assert!(fixture["refresh"].get("label").is_none());
     assert_eq!(fixture["models"]["models"].as_array().unwrap().len(), 2);
     println!("SLEEPYCODE_ACCOUNT_WIRE_FIXTURE={fixture}");
+}
+
+#[test]
+fn usage_intent_and_projection_are_bounded_and_numeric_only() {
+    let intent = wire::read_intent(format!("{{\"op\":\"usage\",\"accessToken\":\"{}\"}}\n", ACCESS).as_bytes())
+        .expect("usage intent");
+    assert!(matches!(intent, Intent::Usage { .. }));
+    let raw = json!({
+        "balanceUSD": 12.345,
+        "monthlyUsageUSD": 3.5,
+        "monthlyAllowanceUSD": 20,
+        "freeTokensToday": 1234,
+        "freeTokenLimit": 100000,
+        "accountEmail": "must-not-leak@example.com",
+        "tier": "ignored-label",
+        "usageByWindow": {"cost5h": 0.25, "cost24h": 1.5, "costWeekly": 4, "costMonthly": 3.5},
+        "limits": {"limit5h": 2, "limit24h": 10, "limitWeekly": 25, "limitMonthly": 20, "rpmLimit": 60},
+        "nestedSecret": {"token": "must-not-leak"}
+    });
+    let projected = wire::usage(raw.to_string().as_bytes()).expect("usage projection");
+    let frame = decoded(Ok(Good::Usage(projected)));
+    assert_eq!(frame["ok"], true);
+    assert_eq!(frame["balanceUsd"], 12.345);
+    assert_eq!(frame["monthlyUsageUsd"], 3.5);
+    assert_eq!(frame["cost5h"], 0.25);
+    assert_eq!(frame["limitMonthly"], 20.0);
+    assert_eq!(frame["rpmLimit"], 60.0);
+    let text = frame.to_string();
+    assert!(!text.contains("must-not-leak"));
+    assert!(!text.contains("example.com"));
+    // Strings, negatives, non-finite and absurd values are dropped, not coerced.
+    let dirty = json!({
+        "balanceUSD": "12.00",
+        "monthlyUsageUSD": -1,
+        "freeTokensToday": 1e100,
+        "usageByWindow": {"cost5h": true},
+        "limits": {"rpmLimit": null}
+    });
+    let cleaned = wire::usage(dirty.to_string().as_bytes()).expect("dirty projection");
+    assert!(cleaned.balance_usd.is_none());
+    assert!(cleaned.monthly_usage_usd.is_none());
+    assert!(cleaned.free_tokens_today.is_none());
+    assert!(cleaned.cost_5h.is_none());
+    assert!(cleaned.rpm_limit.is_none());
+    // Negative zero normalizes; malformed JSON is invalid, never partially projected.
+    let negzero = wire::usage(br#"{"balanceUSD":-0.0}"#).expect("neg zero");
+    assert_eq!(negzero.balance_usd, Some(0.0));
+    assert!(wire::usage(b"not json").is_err());
+    assert!(wire::usage(br#"{"balanceUSD":"x"}"#).is_ok());
 }

@@ -9,6 +9,7 @@ pub(super) const INPUT_BYTES: usize = 32 * 1024;
 pub(super) const OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_BYTES: usize = 4096;
 const MODEL_LIMIT: usize = 128;
+const MAX_USAGE_NUMBER: f64 = 1.0e15;
 const VERIFY_PAGE: &str = "https://www.sleepyai.org/auth/device";
 // The deployed dashboard can describe the external page with its internal
 // Nginx hop's http scheme. This is response metadata, never a destination.
@@ -28,6 +29,7 @@ pub(super) enum Intent {
     Poll { device_code: String },
     Refresh { refresh_token: String },
     Models { access_token: String },
+    Usage { access_token: String },
 }
 
 pub(super) fn read_intent(r: impl Read) -> Result<Intent> {
@@ -45,6 +47,7 @@ pub(super) fn read_intent(r: impl Read) -> Result<Intent> {
         Intent::Poll { device_code } if !device_uuid(device_code) => Err(Fault::Invalid),
         Intent::Refresh { refresh_token } if !bearer_bytes(refresh_token) => Err(Fault::Invalid),
         Intent::Models { access_token } if !bearer_bytes(access_token) => Err(Fault::Invalid),
+        Intent::Usage { access_token } if !bearer_bytes(access_token) => Err(Fault::Invalid),
         _ => Ok(intent),
     }
 }
@@ -313,12 +316,123 @@ pub(super) fn models(raw: &[u8], bearer: &str) -> Result<Vec<Model>> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Usage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) balance_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) monthly_usage_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) monthly_allowance_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) free_tokens_today: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) free_token_limit: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) cost_5h: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) limit_5h: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) cost_24h: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) limit_24h: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) cost_weekly: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) limit_weekly: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) cost_monthly: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) limit_monthly: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) rpm_limit: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsagePayload {
+    #[serde(alias = "balanceUSD")]
+    balance_usd: Option<serde_json::Value>,
+    #[serde(alias = "monthlyUsageUSD")]
+    monthly_usage_usd: Option<serde_json::Value>,
+    #[serde(alias = "monthlyAllowanceUSD")]
+    monthly_allowance_usd: Option<serde_json::Value>,
+    free_tokens_today: Option<serde_json::Value>,
+    free_token_limit: Option<serde_json::Value>,
+    usage_by_window: Option<UsageWindows>,
+    limits: Option<UsageLimits>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageWindows {
+    cost_5h: Option<serde_json::Value>,
+    cost_24h: Option<serde_json::Value>,
+    cost_weekly: Option<serde_json::Value>,
+    cost_monthly: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageLimits {
+    limit_5h: Option<serde_json::Value>,
+    limit_24h: Option<serde_json::Value>,
+    limit_weekly: Option<serde_json::Value>,
+    limit_monthly: Option<serde_json::Value>,
+    rpm_limit: Option<serde_json::Value>,
+}
+
+fn usage_number(value: Option<serde_json::Value>) -> Option<f64> {
+    let number = value?.as_f64()?;
+    if number.is_finite() && (0.0..=MAX_USAGE_NUMBER).contains(&number) {
+        // Normalize -0.0 so signed zero never reaches the host projection.
+        Some(if number == 0.0 { 0.0 } else { number })
+    } else {
+        None
+    }
+}
+
+pub(super) fn usage(raw: &[u8]) -> Result<Usage> {
+    let payload: UsagePayload = parse(raw)?;
+    let windows = payload.usage_by_window;
+    let limits = payload.limits;
+    let monthly_usage = usage_number(payload.monthly_usage_usd.clone());
+    let monthly_allowance = usage_number(payload.monthly_allowance_usd.clone());
+    let pick = |primary: Option<serde_json::Value>, fallback: Option<serde_json::Value>| {
+        usage_number(primary).or_else(|| usage_number(fallback))
+    };
+    Ok(Usage {
+        balance_usd: usage_number(payload.balance_usd),
+        monthly_usage_usd: monthly_usage,
+        monthly_allowance_usd: monthly_allowance,
+        free_tokens_today: usage_number(payload.free_tokens_today),
+        free_token_limit: usage_number(payload.free_token_limit),
+        cost_5h: usage_number(windows.as_ref().and_then(|w| w.cost_5h.clone())),
+        limit_5h: usage_number(limits.as_ref().and_then(|l| l.limit_5h.clone())),
+        cost_24h: usage_number(windows.as_ref().and_then(|w| w.cost_24h.clone())),
+        limit_24h: usage_number(limits.as_ref().and_then(|l| l.limit_24h.clone())),
+        cost_weekly: usage_number(windows.as_ref().and_then(|w| w.cost_weekly.clone())),
+        limit_weekly: usage_number(limits.as_ref().and_then(|l| l.limit_weekly.clone())),
+        cost_monthly: pick(
+            windows.as_ref().and_then(|w| w.cost_monthly.clone()),
+            monthly_usage.map(serde_json::Value::from),
+        ),
+        limit_monthly: pick(
+            limits.as_ref().and_then(|l| l.limit_monthly.clone()),
+            payload.monthly_allowance_usd.clone(),
+        ),
+        rpm_limit: usage_number(limits.and_then(|l| l.rpm_limit)),
+    })
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum Good {
     Started(Started),
     Poll(Poll),
     Tokens(Tokens),
     Models { models: Vec<Model> },
+    Usage(Usage),
 }
 
 #[derive(Serialize)]

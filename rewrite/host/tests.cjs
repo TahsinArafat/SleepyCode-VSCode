@@ -226,3 +226,20 @@ test('Controller queues the preview notification test and explains failures with
   assert.equal(spawns.length,2,'unfocused editor queues the automatic notice');
   h.dispose();
 });
+test('Controller Usage command is presentation-scoped and single-flight',async()=>{
+  const picks=[],infos=[];const store=new Map();
+  const v={version:'1.99.0',env:{},workspace:{isTrusted:false,workspaceFolders:[],getConfiguration:()=>({get:(k,f)=>f})},
+    window:{showInformationMessage:async m=>{infos.push(m);},showQuickPick:async items=>{picks.push(items);return undefined;}}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,d)=>store.has(k)?store.get(k):d,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,d)=>d},subscriptions:[]};
+  let usageCalls=0;
+  const account={snapshot:()=>({status:'signedIn',plan:'Fixture Plan',model:'fixture/model'}),ready:async()=>{},dispose(){},binding:()=>({}),
+    usage:async()=>{usageCalls++;return{balanceUsd:7.5,rpmLimit:30};}};
+  const h=new Controller(ctx,v,{account});
+  h.syncPrivacy=()=>false;
+  await Promise.all([h.openUsage(),h.openUsage()]);
+  assert.equal(usageCalls,1,'overlapping Usage commands share one fetch');
+  assert.equal(picks.length,1);
+  assert.ok(picks[0].some(r=>r.label==='Balance'));
+  assert.equal(h.usageRun,null);
+  h.dispose();
+});

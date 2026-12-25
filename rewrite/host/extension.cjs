@@ -322,6 +322,18 @@ class Controller {
     if(!await space.prepare({create:false})||!current())return;
     const result=await this.archive().clear();if(!current())return;this.notice=result?.cleared?'Local archive cleared.':(require('./archive.cjs').reasonText[result?.reason]||'The archive could not be cleared. No deletion was confirmed.');this.post();
   }
+  async openUsage(){
+    if(this._disposed)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    if(this.usageRun)return;
+    this.usageRun={epoch,view:initialView};
+    try{
+      await require('./usage.cjs').showUsage(this.v,this.account(),{signal:this.privacyAbort.signal,
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.usageRun?.epoch===epoch});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='Usage and limits could not be loaded.';this.post();
+    }finally{if(this.usageRun?.epoch===epoch)this.usageRun=null;}
+  }
   post(extra={}){
     if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
@@ -586,6 +598,7 @@ function activate(c) {
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
   for(const id of ['sleepycoderust.openLogs','sleepycoderust.copyLogs','sleepycoderust.copyMemoryReport','sleepycoderust.saveHeapSnapshot'])reg(id,()=>h[id.slice('sleepycoderust.'.length)]());
   reg('sleepycoderust.testSystemNotification',()=>h.testSystemNotification());
+  reg('sleepycoderust.usage',()=>h.openUsage());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};

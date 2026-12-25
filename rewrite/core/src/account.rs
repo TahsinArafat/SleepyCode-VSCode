@@ -46,12 +46,14 @@ struct Routes<'a> {
     poll: &'a str,
     refresh: &'a str,
     models: &'a str,
+    usage: &'a str,
 }
 const OFFICIAL: Routes<'static> = Routes {
     start: "https://www.sleepyai.org/api/auth/oauth/device",
     poll: "https://www.sleepyai.org/api/auth/oauth/device/token",
     refresh: "https://www.sleepyai.org/api/auth/token/refresh",
     models: "https://www.sleepyai.org/api/v1/models",
+    usage: "https://www.sleepyai.org/api/usage?days=30",
 };
 
 #[derive(Serialize)]
@@ -185,6 +187,10 @@ fn dispatch(client: &Client, routes: &Routes<'_>, intent: Intent) -> Result<Good
             let response = send(client.get(routes.models).bearer_auth(&access_token))?;
             let models = wire::models(&ok_json(response, CATALOG_BODY)?, &access_token)?;
             Ok(Good::Models { models })
+        }
+        Intent::Usage { access_token } => {
+            let response = send(client.get(routes.usage).bearer_auth(&access_token))?;
+            wire::usage(&ok_json(response, ACCOUNT_BODY)?).map(Good::Usage)
         }
     }
 }

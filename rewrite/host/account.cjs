@@ -106,6 +106,21 @@ function normalizedModels(raw,p) {
   }
   return items;
 }
+function usageNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e15
+    ? (value === 0 ? 0 : value) : undefined;
+}
+const USAGE_FIELDS = ['balanceUsd','monthlyUsageUsd','monthlyAllowanceUsd','freeTokensToday','freeTokenLimit',
+  'cost5h','limit5h','cost24h','limit24h','costWeekly','limitWeekly','costMonthly','limitMonthly','rpmLimit'];
+function normalizedUsage(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid();
+  const out = {};
+  for (const field of USAGE_FIELDS) {
+    const n = usageNumber(raw[field]);
+    if (n !== undefined) out[field] = n;
+  }
+  return out;
+}
 function abortable(p,signal) {
   return new Promise((resolve,reject)=>{
     let done=false;
@@ -540,6 +555,31 @@ class Account {
     if(!this.#session||this.#session.accessToken!==p.accessToken)throw rejected('changed');
     if(p.expiresAt<=this.#time())throw rejected('unavailable');
     return {p,items};
+  }
+  async usage() {
+    await this.ready();
+    if (this.#disposed) throw rejected('signed_out');
+    const s = this.#life;
+    let p = await this.#access(s);
+    if (!this.#session) throw rejected('signed_out');
+    if (p.expiresAt <= this.#time()) throw rejected('unavailable');
+    try {
+      const raw = await this.#call(s, 'usage', {accessToken:p.accessToken});
+      await this.#confirm(s);
+      this.#check(s);
+      if (!this.#session || this.#session.accessToken !== p.accessToken) throw rejected('changed');
+      return normalizedUsage(raw);
+    } catch (e) {
+      if (e.code !== 'unauthorized') throw e;
+      await this.#confirm(s);
+      p = await this.#access(s, p.accessToken);
+      if (p.expiresAt <= this.#time()) throw rejected('unavailable');
+      const raw = await this.#call(s, 'usage', {accessToken:p.accessToken});
+      await this.#confirm(s);
+      this.#check(s);
+      if (!this.#session || this.#session.accessToken !== p.accessToken) throw rejected('changed');
+      return normalizedUsage(raw);
+    }
   }
   async #discardUnavailableModel(s,p,items) {
     const old=this.#session?.model;
