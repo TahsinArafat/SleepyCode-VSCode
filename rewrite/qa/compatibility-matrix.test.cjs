@@ -63,7 +63,7 @@ test('new command targets exist, current gaps have no unreviewed successor and u
       if(scope==='Equivalent action'){assert.equal(old,direct);sameIntent.push(old);}
     }
   }
-  assert.deepEqual(sameIntent,['openChat','focus','signIn','openLogs','saveHeapSnapshot']);
+  assert.deepEqual(sameIntent,['openChat','focus','testSystemNotification','signIn','openLogs','saveHeapSnapshot']);
   const clear=commands.find(r=>code(r[0])==='clear');
   assert.deepEqual(clear.slice(1,3),['Different: never alias','\x60threads\x60']);
   assert.match(clear[3],/do \*\*not\*\* map to Rust/);
@@ -114,10 +114,29 @@ test('diagnostics commands exist with preview-scoped semantics and never reuse t
   assert.ok(d.includes("'sleepycoderust.extensionLogs'"),'preview ring key');
   assert.ok(!d.includes('sleepycode.extensionLogs'),'must not reuse the stable ring key');
 });
+test('native notification test is preview-scoped and the setting never reuses the stable key',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'testSystemNotification'),'contributed: testSystemNotification');
+  const row=commands.find(r=>code(r[0])==='testSystemNotification');
+  assert.equal(row[1],'Equivalent action');assert.equal(code(row[2]),'testSystemNotification');
+  const c=preview.contributes;
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'systemNotifications']);
+  const opt=c.configuration.properties[current+'systemNotifications'];
+  assert.equal(opt.type,'boolean');assert.equal(opt.default,true);assert.equal(opt.scope,'application');
+  assert.ok(!Object.hasOwn(c.configuration.properties,'sleepycode.systemNotifications'),'must not reuse the stable setting key');
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const n=fs.readFileSync(path.join(root,'rewrite/host/notifications.cjs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.testSystemNotification'),'registered: testSystemNotification');
+  assert.ok(n.includes("const SETTING = 'sleepycoderust';"),'preview notification namespace');
+  assert.ok(!n.includes("getConfiguration('sleepycode')"),'must not read the stable configuration');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  for(const f of ['rewrite/host/notifications.cjs','rewrite/host/diagnostics.cjs','native/linux/notify.sh','native/windows/notify.ps1','media/sleepycode-notification.png'])
+    assert.ok(pkg.includes(f),'packaged: '+f);
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties),[current+'archiveHistory']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'systemNotifications']);
   const opt=c.configuration.properties[current+'archiveHistory'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
   for(const {command} of c.commands)assert.ok(command.startsWith(current));

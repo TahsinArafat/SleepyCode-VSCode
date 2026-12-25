@@ -205,3 +205,24 @@ test('Controller forwards diagnostics commands and logs core lifecycle without m
   assert.ok(!store.has('sleepycode.extensionLogs'));
   h.dispose();
 });
+test('Controller queues the preview notification test and explains failures without leaking detail',async()=>{
+  const infos=[],spawns=[];const store=new Map();
+  let enabledValue=true;
+  const v={version:'1.99.0',env:{appName:'Visual Studio Code'},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:'/fixture/ws',toString:()=>'file:///fixture/ws'}}],getConfiguration:section=>{assert.equal(section,'sleepycoderust');return{get:(k,f)=>k==='systemNotifications'?enabledValue:f};}},
+    window:{state:{focused:true},showInformationMessage:async m=>{infos.push(m);}}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:path.resolve(__dirname,'..','..'),extensionUri:{fsPath:''},globalState:{get:(k,d)=>store.has(k)?store.get(k):d,update:async(k,val)=>{store.set(k,val);}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,d)=>d},subscriptions:[]};
+  const spawn=(command,args)=>{spawns.push({command,args});};
+  const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined},notifySpawn:spawn});
+  h.testSystemNotification();
+  assert.equal(spawns.length,1);assert.match(infos.at(-1),/queued/);
+  const payload=JSON.stringify(spawns.at(-1));
+  assert.ok(!payload.includes('sleepycode.'),'preview commands stay under sleepycoderust');
+  enabledValue=false;h.testSystemNotification();
+  assert.equal(spawns.length,1);assert.match(infos.at(-1),/could not be queued/);
+  // Automatic reply notices stay gated on focus even when enabled.
+  enabledValue=true;h.notify({subtitle:'Reply ready',message:'Reply finished.'});
+  assert.equal(spawns.length,1,'focused editor suppresses automatic notices');
+  v.window.state.focused=false;h.notify({subtitle:'Reply ready',message:'Reply finished.'});
+  assert.equal(spawns.length,2,'unfocused editor queues the automatic notice');
+  h.dispose();
+});

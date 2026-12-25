@@ -163,3 +163,26 @@ stable-process report. Heap snapshots ask before writing and record only the
 chosen file name. Ordinary chat and session-only mode do not touch the
 persisted ring; it is read or flushed only after an explicit diagnostics
 command. No installer or live editor was used in this run.
+
+## Native notification test (local source)
+
+The offline Rust suite passed **71 tests**. Node host tests passed **205 tests**
+(including 4 notification unit tests and the Controller wiring test) and the
+compatibility matrix **8 tests**; the real-worker journeys passed **4 tests**
+and the private-history journey **7 tests**. The Chromium panel suite passed
+**592 checks**. The signed-out host probe still sent one **378-byte** state
+frame with no child start, storage write, fetch, watcher or secret read, and a
+9,200-byte shell. The `host-native` fixture passed with the real release worker.
+
+The preview now contributes `sleepycoderust.testSystemNotification` and its own
+`sleepycoderust.systemNotifications` setting (default on, application scope);
+the stable `sleepycode.*` command ID and setting key are never read or reused.
+Automatic reply-ready notices are gated on that setting and on VS Code not
+being focused; the explicit test command bypasses only the focus gate so the
+user can see the toast in the same session. Dispatch is macOS `osascript`
+with argv-separate text, the bundled Windows PowerShell toast helper with a
+base64 JSON payload, and the bundled Linux bash helper. The packaging
+allowlist now also ships `diagnostics.cjs`, `notifications.cjs`, both native
+helpers and the notification icon — `diagnostics.cjs` was previously absent
+from the allowlist and would have been missing from a built VSIX. These are
+mocked-spawn checks: no real OS toast, installer, or live editor was used.

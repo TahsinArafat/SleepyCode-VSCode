@@ -144,6 +144,10 @@
       {
         "command": "sleepycoderust.saveHeapSnapshot",
         "title": "SleepyCode Rust: Save Heap Snapshot"
+      },
+      {
+        "command": "sleepycoderust.testSystemNotification",
+        "title": "SleepyCode Rust: Test System Notification"
       }
     ],
     "keybindings": [
@@ -201,6 +205,12 @@
           "default": false,
           "scope": "application",
           "description": "Opt in to a local, paged archive of new turns on this extension host. Old SleepyCode history and attached selection snapshots are not archived."
+        },
+        "sleepycoderust.systemNotifications": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Show native SleepyCode Rust system notifications (reply ready) when VS Code is not focused. The Test System Notification command queues a preview toast regardless of focus."
         }
       }
     }

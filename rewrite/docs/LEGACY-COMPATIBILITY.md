@@ -6,7 +6,7 @@
 
 ## Stable settings
 
-The names below start with `sleepycode.` in stable. **None** of those 16 setting IDs is read as a Rust preview setting. There is one preview-specific setting: `sleepycoderust.archiveHistory` (off by default), an opt-in paged archive, *not* a setting import or an index. Old settings and their defaults do not transfer.
+The names below start with `sleepycode.` in stable. **None** of those 16 setting IDs is read as a Rust preview setting. There are two preview-specific settings: `sleepycoderust.archiveHistory` (off by default), an opt-in paged archive, *not* a setting import or an index; and `sleepycoderust.systemNotifications` (on by default), which gates the preview's native OS notifications. Old settings and their defaults do not transfer.
 
 | Stable setting | Old default | Conversion | Current path or action |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@ The names below start with `sleepycode.` in stable. **None** of those 16 setting
 | `searxngUrl` | `"http://localhost:8888"` | Not supported | No SearXNG bridge. Never probe the old URL or send a query to it at startup. |
 | `mcpServers` | `"{}"` | Not supported | Remote and stdio connectors are not migrated. Do not load their arguments, environment, credentials or start their processes. |
 | `extraFreeModels` | `""` | Not supported | Having an old model ID is not permission to call it. The account model picker is authoritative. |
-| `systemNotifications` | `true` | Not supported | In-sidebar status is not an OS notification. Retaining this setting would require native opt-in notifications and a background-window test. |
+| `systemNotifications` | `true` | Re-choose under the preview ID | The preview reads its own `sleepycoderust.systemNotifications` (default on) for its native reply-ready notices and the Test System Notification command; the stable ID and value are never read. |
 | `worktrees` | `true` | Not supported | No legacy worktree dashboard or Git worktree management. Never create/switch/clean worktrees just because the old default was on. |
 | `repoIndex` | `false` | Not supported | No background symbol/index build. Selected-file review or bounded literal search is not a persistent repository index. |
 | `hooks` | `true` | Not supported | No lifecycle rule import. A previous allow rule must not grant authority; a previous block rule is not enforced by Rust either. |
@@ -40,7 +40,7 @@ Left IDs are under `sleepycode.`; targets, wherever present, are under `sleepyco
 | `memory` | Not supported | — | No legacy project-memory editor. Named-thread search is not project instructions/memory. |
 | `marketplace` | Not supported | — | No skill discovery or installation UI. |
 | `clear` | Different: never alias | `threads` | Choose **Create** to start a new thread; do **not** map to Rust `clear`. Preserve the old thread. |
-| `testSystemNotification` | Not supported | — | No native notification test action. |
+| `testSystemNotification` | Equivalent action | `testSystemNotification` | Shows a preview native toast (macOS `osascript`, Windows PowerShell helper, Linux D-Bus/`notify-send` helper) and reports whether it was queued. The stable command ID and setting are never reused. |
 | `worktrees` | Not supported | — | No Git worktree dashboard. |
 | `index` | Not supported | — | No persistent repository index, symbol browser or semantic search dashboard. |
 | `agents` | Not supported | — | No legacy custom-agent dashboard or agent-definition import. Fixed profile work is separate. |

@@ -33,6 +33,8 @@ class Controller {
   plans(){if(!this.filePlans)this.filePlans=new (require('./file-proposals.cjs').FileProposals)(this);return this.filePlans;}
   diag(){if(!this.diagnostics)this.diagnostics=new (require('./diagnostics.cjs').Diagnostics)(this,this.deps.diagnostics||{});return this.diagnostics;}
   log(level,event,detail){try{this.diag().log(level,event,detail);}catch{}}
+  notify(options={}){try{require('./notifications.cjs').systemNotify(this.c,this.v,options,{spawn:this.deps.notifySpawn,onMissing:()=>this.log('warn','notify.missing'),onError:d=>this.log('warn','notify.failed',d)});}catch{}}
+  testSystemNotification(){let sent=false;try{const r=require('./notifications.cjs').testNotification(this.c,this.v,{spawn:this.deps.notifySpawn});sent=!!r?.sent;}catch{}this.v.window.showInformationMessage?.(sent?'SleepyCode Rust test notification queued. If you cannot see it, check your system notification settings.':'SleepyCode Rust test notification could not be queued. Check the systemNotifications setting and your system notification permissions.');}
   showLogs(){this._diagExplicit=true;try{this.diag().openLogs();}catch{}}
   async copyLogs(){this._diagExplicit=true;await this.diag().copyLogs();}
   async copyMemoryReport(){this._diagExplicit=true;await this.diag().copyMemoryReport();}
@@ -496,6 +498,7 @@ class Controller {
       if(selected && isCurrent(this.v,selected) && typeof result.replacement==='string'){
         this.proposal={id:crypto.randomUUID(),selection:selected,text:result.replacement};
       }
+      this.notify({subtitle:'Reply ready',message:this.named?('Reply finished in '+this.named.name+'.'):'Reply finished.',kind:'info'});
     }catch(e){
       if(!current())return;
       this.killCore();
@@ -582,6 +585,7 @@ function activate(c) {
   reg('sleepycoderust.reviewFileEdits',()=>{const p=h.filePlans?.summary();if(p)return h.filePlans.review(p.id);});
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));
   for(const id of ['sleepycoderust.openLogs','sleepycoderust.copyLogs','sleepycoderust.copyMemoryReport','sleepycoderust.saveHeapSnapshot'])reg(id,()=>h[id.slice('sleepycoderust.'.length)]());
+  reg('sleepycoderust.testSystemNotification',()=>h.testSystemNotification());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};
