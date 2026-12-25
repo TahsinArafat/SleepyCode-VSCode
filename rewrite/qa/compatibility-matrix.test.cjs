@@ -226,6 +226,23 @@ test('worktrees listing is read-only with fixed git argv and sanitized environme
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/worktrees.cjs'"),'packaged: worktrees.cjs');
 });
+test('tasks roster is partial and explicitly non-enforcing; stable hooks are never imported',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'tasks'),'contributed: tasks');
+  const row=commands.find(r=>code(r[0])==='tasks');
+  assert.equal(row[1],'Partial');assert.equal(code(row[2]),'tasks');
+  assert.match(row[3],/not enforced/);assert.match(row[3],/starts nothing/);
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const tk=fs.readFileSync(path.join(root,'rewrite/host/tasks.cjs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.tasks'),'registered: tasks');
+  assert.ok(tk.includes('Not enforced'),'states non-enforcement');
+  assert.ok(tk.includes('beforeTool')&&tk.includes('onAgentEnd'),'names stable hook events');
+  assert.ok(!tk.includes('sleepycode.hooks'),'must not read the stable hook key');
+  assert.ok(!tk.includes('evaluateHooks'),'must not pretend to enforce hooks');
+  assert.ok(!tk.includes('globalState'),'must not touch extension state');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  assert.ok(pkg.includes("'rewrite/host/tasks.cjs'"),'packaged: tasks.cjs');
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;

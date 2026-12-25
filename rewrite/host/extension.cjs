@@ -377,6 +377,17 @@ class Controller {
       if(this.isPresentation(epoch))this.error='Worktrees could not be listed.';this.post();
     }finally{if(this.worktreesRun?.epoch===epoch)this.worktreesRun=null;}
   }
+  async openTasks(){
+    if(this._disposed||this.tasksRun)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    this.tasksRun={epoch,view:initialView};
+    try{
+      await require('./tasks.cjs').showTasks(this.v,{signal:this.privacyAbort.signal,
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.tasksRun?.epoch===epoch});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='The tasks roster could not be opened.';this.post();
+    }finally{if(this.tasksRun?.epoch===epoch)this.tasksRun=null;}
+  }
   post(extra={}){
     if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
@@ -658,6 +669,7 @@ function activate(c) {
   reg('sleepycoderust.index',()=>h.openIndex());
   reg('sleepycoderust.agents',()=>h.openAgents());
   reg('sleepycoderust.worktrees',()=>h.openWorktrees());
+  reg('sleepycoderust.tasks',()=>h.openTasks());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};

@@ -289,3 +289,22 @@ folder, showing name, branch, short commit and bare/locked/prunable flags —
 never full paths. Creating, removing, locking or merging worktrees is not
 available in the preview, and non-repository workspaces get a fixed
 explanation. No real repository, installer or live editor was used in this run.
+
+## Tasks roster (local source)
+
+The offline Rust suite passed **73 tests**. Node host tests passed **239 tests**
+(including 4 tasks unit tests and the Controller single-flight test) and the
+compatibility matrix **14 tests**; the real-worker journeys passed **4 tests**
+and the private-history journey **7 tests**. The Chromium panel suite passed
+**592 checks**. The signed-out host probe still sent one **378-byte** state
+frame with no child start, storage write, fetch, watcher or secret read, and a
+9,200-byte shell. The `host-native` fixture passed with the real release worker.
+
+The preview now contributes `sleepycoderust.tasks`: a read-only roster stating
+that hook rules and scheduled tasks are not enforced or available in the
+preview, with every stable hook event named (`beforeTool` through
+`onAgentEnd`). Stable rules are never read or imported (`sleepycode.hooks` is
+untouched), nothing is scheduled, and choosing a row starts nothing. This is
+deliberately honest partial parity: stable enforces hooks in-process around
+its tool loop, and the preview has no tool surface or scheduler to gate. No
+real account, installer or live editor was used in this run.

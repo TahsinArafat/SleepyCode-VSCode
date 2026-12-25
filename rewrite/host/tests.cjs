@@ -338,3 +338,17 @@ test('Controller Worktrees command is presentation-scoped and single-flight',asy
   assert.equal(h.worktreesRun,null);
   h.dispose();
 });
+test('Controller Tasks command is presentation-scoped, single-flight, and enforces nothing',async()=>{
+  const picks=[];
+  const v={version:'1.99.0',env:{},workspace:{isTrusted:false,workspaceFolders:[],getConfiguration:()=>({get:(k,f)=>f})},
+    window:{state:{focused:false},showInformationMessage:async()=>{},showQuickPick:async items=>{picks.push(items);return items[0];}}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+  const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined}});
+  h.syncPrivacy=()=>false;
+  await Promise.all([h.openTasks(),h.openTasks()]);
+  assert.equal(picks.length,1,'overlapping Tasks commands share one roster');
+  assert.ok(picks[0].some(r=>/Not enforced/.test(r.description)));
+  assert.equal(h.tasksRun,null);
+  assert.ok(!h.job,'roster alone starts no run');
+  h.dispose();
+});

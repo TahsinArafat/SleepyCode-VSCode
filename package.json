@@ -168,6 +168,10 @@
       {
         "command": "sleepycoderust.worktrees",
         "title": "SleepyCode Rust: Worktrees"
+      },
+      {
+        "command": "sleepycoderust.tasks",
+        "title": "SleepyCode Rust: Tasks"
       }
     ],
     "keybindings": [
