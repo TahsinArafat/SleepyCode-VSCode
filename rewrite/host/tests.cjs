@@ -301,3 +301,18 @@ test('Controller Index command is presentation-scoped and single-flight',async()
     h.dispose();
   }finally{await rm(d,{recursive:true,force:true});}
 });
+test('Controller Agents command is presentation-scoped, single-flight, and starts nothing by itself',async()=>{
+  const picks=[],infos=[];
+  const v={version:'1.99.0',env:{},workspace:{isTrusted:false,workspaceFolders:[],getConfiguration:()=>({get:(k,f)=>f})},
+    window:{state:{focused:false},showInformationMessage:async m=>{infos.push(m);},showQuickPick:async items=>{picks.push(items);return items.find(r=>r.id==='review');}}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+  const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedIn'}),ready:async()=>{},dispose(){},binding:()=>undefined}});
+  h.syncPrivacy=()=>false;
+  await Promise.all([h.openAgents(),h.openAgents()]);
+  assert.equal(picks.length,1,'overlapping roster commands share one picker');
+  assert.ok(picks[0].some(r=>r.id==='plan')&&picks[0].some(r=>r.id==='default'));
+  assert.equal(h.agentsRun,null);
+  assert.ok(!h.job,'roster alone starts no run');
+  assert.match(infos.at(-1),/starts nothing/);
+  h.dispose();
+});

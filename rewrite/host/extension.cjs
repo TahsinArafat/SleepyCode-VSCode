@@ -339,6 +339,22 @@ class Controller {
     try{await require('./memory.cjs').openProjectMemory(this.v);}
     catch{this.v.window.showInformationMessage?.('Project memory could not be opened. Check the workspace folder permissions.');this.post();}
   }
+  async openAgents(){
+    if(this._disposed||this.agentsRun)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    this.agentsRun={epoch,view:initialView};
+    const current=()=>this.isPresentation(epoch)&&this.view===initialView&&this.agentsRun?.epoch===epoch;
+    try{
+      await require('./agents.cjs').showAgents(this.v,this.account(),{signal:this.privacyAbort.signal,stillCurrent:current,
+        onProfile:async id=>{
+          if(!current())return;
+          this.v.window.showInformationMessage?.('Supervised workflows (' + id + ') run through the bounded child flow in the chat sidebar; the roster itself starts nothing.');
+          this.post();
+        }});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='The agent roster could not be opened.';this.post();
+    }finally{if(this.agentsRun?.epoch===epoch)this.agentsRun=null;}
+  }
   async openIndex(){
     if(this._disposed||this.indexRun)return;
     const epoch=this.historyEpoch,initialView=this.view;
@@ -629,6 +645,7 @@ function activate(c) {
   reg('sleepycoderust.usage',()=>h.openUsage());
   reg('sleepycoderust.memory',()=>h.openMemoryFile());
   reg('sleepycoderust.index',()=>h.openIndex());
+  reg('sleepycoderust.agents',()=>h.openAgents());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};

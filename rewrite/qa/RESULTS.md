@@ -251,3 +251,22 @@ and there is no symbol/semantic search tool or background indexing. Symlinks,
 binary and oversize files, and ignored directories are skipped; truncation is
 stated in the summary row. No real workspace, installer or live editor was
 used in this run.
+
+## Agents roster (local source)
+
+The offline Rust suite passed **73 tests**. Node host tests passed **228 tests**
+(including 4 agents unit tests and the Controller single-flight test) and the
+compatibility matrix **12 tests**; the real-worker journeys passed **4 tests**
+and the private-history journey **7 tests**. The Chromium panel suite passed
+**592 checks**. The signed-out host probe still sent one **378-byte** state
+frame with no child start, storage write, fetch, watcher or secret read, and a
+9,200-byte shell. The `host-native` fixture passed with the real release worker.
+
+The preview now contributes `sleepycoderust.agents`: a read-only roster of the
+plain default chat plus the fixed built-in Plan / Explore / Review supervised
+profiles with their capability ceilings. Choosing a profile explains that the
+supervised flow runs from the chat sidebar and starts nothing by itself; there
+are no custom agents, no composer agent pill and no `@agent` routing, and the
+stable `customAgents` setting is never read. The packaging allowlist now also
+ships the previously unlisted `agent-profiles.cjs` and `profile-child.cjs`. No
+real account, installer or live editor was used in this run.

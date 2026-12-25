@@ -192,6 +192,24 @@ test('repository index is a bounded non-retained summary, never a persistent cac
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/repo-index.cjs'"),'packaged: repo-index.cjs');
 });
+test('agents roster is partial and read-only; custom agents are never imported',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'agents'),'contributed: agents');
+  const row=commands.find(r=>code(r[0])==='agents');
+  assert.equal(row[1],'Partial');assert.equal(code(row[2]),'agents');
+  assert.match(row[3],/read-only roster/);assert.match(row[3],/starts nothing by itself/);
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const a=fs.readFileSync(path.join(root,'rewrite/host/agents.cjs'),'utf8');
+  const prof=fs.readFileSync(path.join(root,'rewrite/host/agent-profiles.cjs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.agents'),'registered: agents');
+  assert.ok(a.includes("require('./agent-profiles.cjs')"),'roster reads the fixed profiles');
+  assert.ok(a.includes("'default'"),'default chat row');
+  assert.ok(!a.includes('customAgents')&&!a.includes('@agent'),'no custom-agent import or routing');
+  assert.ok(prof.includes("plan: profile(")&&prof.includes("explore: profile(")&&prof.includes("review: profile("),'fixed built-in profiles');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  assert.ok(pkg.includes("'rewrite/host/agents.cjs'"),'packaged: agents.cjs');
+  assert.ok(pkg.includes("'rewrite/host/agent-profiles.cjs'"),'packaged: agent-profiles.cjs');
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;

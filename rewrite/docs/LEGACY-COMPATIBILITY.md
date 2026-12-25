@@ -43,7 +43,7 @@ Left IDs are under `sleepycode.`; targets, wherever present, are under `sleepyco
 | `testSystemNotification` | Equivalent action | `testSystemNotification` | Shows a preview native toast (macOS `osascript`, Windows PowerShell helper, Linux D-Bus/`notify-send` helper) and reports whether it was queued. The stable command ID and setting are never reused. |
 | `worktrees` | Not supported | — | No Git worktree dashboard. |
 | `index` | Partial | `index` | Runs a bounded on-demand scan (at most 1,000 files / 8 MiB, one trusted local folder) and shows file/symbol counts, per-language totals and up to 19 import edges. Unlike stable's retained in-memory index, file contents are streamed once for counting and never kept; there is no symbol/semantic search tool and no background indexing. |
-| `agents` | Not supported | — | No legacy custom-agent dashboard or agent-definition import. Fixed profile work is separate. |
+| `agents` | Partial | `agents` | Shows a read-only roster: the plain default chat plus the preview's fixed built-in Plan / Explore / Review supervised profiles with their capability ceilings. There are no custom agents, no composer agent pill and no `@agent` routing; choosing a profile explains that the supervised flow runs from the chat sidebar and starts nothing by itself. |
 | `tasks` | Not supported | — | No scheduled-task/hook dashboard. |
 | `checkpoints` | Not supported | — | Editor Undo on a reviewed change does not restore a historical Git tree or a conversation snapshot. |
 | `signIn` | Equivalent action | `signIn` | Starts SleepyAI browser consent for the preview itself. Never copies the stable sign-in or credentials. |

@@ -160,6 +160,10 @@
       {
         "command": "sleepycoderust.index",
         "title": "SleepyCode Rust: Repository Index"
+      },
+      {
+        "command": "sleepycoderust.agents",
+        "title": "SleepyCode Rust: Agents"
       }
     ],
     "keybindings": [
