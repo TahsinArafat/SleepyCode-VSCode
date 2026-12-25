@@ -396,3 +396,23 @@ preview does not reproduce stable's 16-section settings webview (providers,
 MCP, personas, subagents, hooks editor and the rest remain unported), and
 the command never opens or edits stable settings. No live editor, installer
 or settings UI was exercised in this run.
+
+## Worktree create/remove (local source)
+
+The offline Rust suite passed **75 tests**. Node host tests passed **283
+tests** (host plus compatibility matrix, including new worktree unit tests
+against fake spawns: porcelain parse, name sanitization, containment and
+removability gates, confirmed fixed-argv create/remove, cancel/invalid
+never spawning). The real-worker journeys passed (account 4, attachments
+14, file-edits 14, history 7, private-history 7). The Chromium panel suite
+passed **592 checks**.
+
+The preview worktrees command now also creates and removes preview
+worktrees after modal confirmation: creation adds
+`.sleepycode-worktrees-<name>` from HEAD at
+`.sleepycode/worktrees/<name>`; removal only targets an unlocked
+preview-root tree and keeps its branch — dirty trees block removal and
+nothing is force-removed. The main checkout, locked trees and outside-root
+trees are never removed, picker rows still never carry full paths, and
+locking/merging/comparing/running remain unavailable. Chat stays bound to
+the main checkout. No real repository was created or removed in this run.

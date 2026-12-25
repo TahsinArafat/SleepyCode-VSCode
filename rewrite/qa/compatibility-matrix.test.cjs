@@ -238,18 +238,22 @@ test('agents roster is partial and read-only; custom agents are never imported',
   assert.ok(pkg.includes("'rewrite/host/agents.cjs'"),'packaged: agents.cjs');
   assert.ok(pkg.includes("'rewrite/host/agent-profiles.cjs'"),'packaged: agent-profiles.cjs');
 });
-test('worktrees listing is read-only with fixed git argv and sanitized environment',()=>{
+test('worktrees list/create/remove uses fixed git argv, sanitized environment and containment',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));
   assert.ok(ids.has(current+'worktrees'),'contributed: worktrees');
   const row=commands.find(r=>code(r[0])==='worktrees');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'worktrees');
-  assert.match(row[3],/read-only/);assert.match(row[3],/not available in the preview/);
+  assert.match(row[3],/modal confirmation/);assert.match(row[3],/never removed/);assert.match(row[3],/merging/);
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
   const w=fs.readFileSync(path.join(root,'rewrite/host/worktrees.cjs'),'utf8');
   assert.ok(h.includes('sleepycoderust.worktrees'),'registered: worktrees');
   assert.ok(w.includes("'worktree', 'list', '--porcelain'"),'fixed list argv');
+  assert.ok(w.includes("'worktree', 'add', '-b'"),'fixed create argv');
+  assert.ok(w.includes("'worktree', 'remove', tree.path"),'fixed remove argv');
+  assert.ok(!w.includes("'merge'")&&!w.includes("'--force'"),'no merge and no force removal');
   assert.ok(w.includes('GIT_TERMINAL_PROMPT'),'sanitized git environment');
-  assert.ok(!w.includes("'worktree', 'add'")&&!w.includes("'worktree', 'remove'")&&!w.includes("'merge'"),'no create/remove/merge');
+  assert.ok(w.includes('isRemovable'),'removability containment gate');
+  assert.ok(w.includes("'.sleepycode-worktrees-'"),'preview branch namespace');
   assert.ok(w.includes('trustedRoot'),'trusted local workspace only');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/worktrees.cjs'"),'packaged: worktrees.cjs');
