@@ -2,11 +2,17 @@
 // Bounded git checkpoints for the preview, modeled on stable's mechanism:
 // capture stages the whole tree into a temporary index and points a ref at
 // the resulting tree; restore diffs the current tree against a picked ref
-// and applies the patch. Differences from stable, deliberately:
-//   - explicit command only (no per-turn capture, no file snapshots)
+// and applies the patch. The command captures on demand, and the host also
+// captures once per finished turn in private mode (fire-and-forget, guarded
+// like the optional archive) so every turn has a restorable pre-state.
+// Differences from stable, deliberately:
+//   - no file snapshots or transcript-linked undo (git trees only)
 //   - preview refs live under refs/sleepycoderust/checkpoints/*
 //   - restore always needs a modal confirmation naming the tree
-//   - no automatic pruning (listing states the 30-day stable policy instead)
+//   - pruning uses a preview-owned manifest instead of ref creatordate
+//     (tree-object refs report none — stable's creatordate prune silently
+//     matches nothing): refs older than 30 days are deleted on explicit
+//     checkpoint actions, at most daily per workspace.
 // All git runs use fixed argv, a sanitized environment, bounded output and
 // a timeout; nothing here reads stable refs or transcript snapshots.
 const fs = require('node:fs/promises');
@@ -19,6 +25,10 @@ const MAX_ROWS = 25;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const TIMEOUT_MS = 30000;
 const TREE_RE = /^[0-9a-f]{40,64}$/i;
+const MANIFEST_KEY = 'sleepycoderust.checkpointManifest.v1.';
+const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const MAX_MANIFEST_ENTRIES = 200;
 
 function cleanEnv(extra = {}) {
   const env = {GIT_TERMINAL_PROMPT:'0', PATH:process.env.PATH || '', ...extra};
@@ -86,6 +96,81 @@ async function captureTree(root, deps = {}) {
   }
 }
 
+// --- Preview-owned capture manifest ---------------------------------------
+// Tree refs have no creatordate, so first-seen times live in workspace state
+// under a preview key (bounded: at most MAX_MANIFEST_ENTRIES entries, ISO
+// dates only, no paths). Pruning deletes refs whose manifest time is older
+// than 30 days; refs with no manifest entry are never touched by the prune.
+function manifestKey(workspaceKey) {
+  return workspaceKey ? MANIFEST_KEY + workspaceKey : null;
+}
+
+const LAST_PRUNE_KEY = '__lastPrune';
+
+function loadManifest(store, workspaceKey) {
+  const key = manifestKey(workspaceKey);
+  if (!key) return {};
+  let raw;
+  try { raw = store?.get?.(key, {}); } catch { return {}; }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [tree, at] of Object.entries(raw)) {
+    if ((TREE_RE.test(tree) || tree === LAST_PRUNE_KEY) && Number.isFinite(at) && at > 0) out[tree] = at;
+  }
+  return out;
+}
+
+function saveManifest(store, workspaceKey, manifest) {
+  const key = manifestKey(workspaceKey);
+  if (!key) return;
+  const entries = Object.entries(manifest)
+    .filter(([tree, at]) => (TREE_RE.test(tree) || tree === LAST_PRUNE_KEY) && Number.isFinite(at) && at > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_MANIFEST_ENTRIES);
+  const clean = Object.fromEntries(entries);
+  try {
+    const write = store?.update?.(key, clean);
+    return Promise.resolve(write).catch(() => {});
+  } catch { return Promise.resolve(); }
+}
+
+function recordCapture(manifest, tree, now = Date.now()) {
+  if (!TREE_RE.test(String(tree || ''))) return manifest;
+  return {...manifest, [tree]: manifest[tree] ?? now};
+}
+
+function prunePlan(manifest, now = Date.now()) {
+  const cutoff = now - RETENTION_MS;
+  return Object.entries(manifest)
+    .filter(([tree, at]) => tree !== LAST_PRUNE_KEY && at < cutoff)
+    .map(([tree]) => tree);
+}
+
+async function deleteRef(root, tree, deps = {}) {
+  if (!TREE_RE.test(String(tree || ''))) return {ok:false, reason:'invalid'};
+  return runGit(root, ['update-ref', '-d', REF_PREFIX + tree], {spawnImpl:deps.spawn});
+}
+
+// Delete manifest-expired refs. Runs at most once per PRUNE_INTERVAL_MS per
+// workspace (lastPrune stamp in the same manifest record); returns the
+// deleted tree list. Refs unknown to the manifest are left alone.
+async function pruneExpired(root, store, workspaceKey, deps = {}) {
+  const now = deps.now ?? Date.now();
+  const manifest = loadManifest(store, workspaceKey);
+  const last = manifest[LAST_PRUNE_KEY];
+  if (Number.isFinite(last) && now - last < PRUNE_INTERVAL_MS) return {ok:true, pruned:[], skipped:true};
+  const expired = prunePlan(manifest, now);
+  const pruned = [];
+  for (const tree of expired) {
+    const r = await deleteRef(root, tree, deps);
+    if (r.ok) pruned.push(tree);
+    delete manifest[tree];
+  }
+  manifest[LAST_PRUNE_KEY] = now;
+  await saveManifest(store, workspaceKey, manifest);
+  return {ok:true, pruned};
+}
+
 function parseRefList(stdout) {
   const rows = [];
   for (const line of String(stdout || '').split('\n')) {
@@ -109,7 +194,26 @@ function parseRefList(stdout) {
 async function listCheckpoints(root, deps = {}) {
   const r = await runGit(root, ['for-each-ref', REF_PREFIX, '--format=%(creatordate:unix) %(refname)', '--sort=-creatordate'], {spawnImpl:deps.spawn});
   if (!r.ok) return {ok:false, reason:r.reason};
-  return {ok:true, checkpoints:parseRefList(r.stdout)};
+  let checkpoints = parseRefList(r.stdout);
+  // Backfill manifest times for display; git creatordate is absent for trees.
+  if (deps.store && deps.workspaceKey) {
+    const manifest = loadManifest(deps.store, deps.workspaceKey);
+    checkpoints = checkpoints.map(c => ({...c, createdAt: c.createdAt ?? manifest[c.tree] ?? null}));
+    checkpoints.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
+  return {ok:true, checkpoints};
+}
+
+// Explicit capture plus manifest bookkeeping and the daily prune.
+async function captureAndRecord(root, deps = {}) {
+  const captured = await captureTree(root, deps);
+  if (!captured.ok) return captured;
+  if (deps.store && deps.workspaceKey) {
+    const manifest = recordCapture(loadManifest(deps.store, deps.workspaceKey), captured.tree, deps.now);
+    saveManifest(deps.store, deps.workspaceKey, manifest);
+    await pruneExpired(root, deps.store, deps.workspaceKey, deps);
+  }
+  return captured;
 }
 
 async function restoreTree(root, targetTree, deps = {}) {
@@ -146,7 +250,7 @@ async function showCheckpoints(v, options = {}) {
   const stillCurrent = options.stillCurrent || (() => true);
   const active = () => !signal?.aborted && stillCurrent() === true;
   if (!active()) return;
-  const deps = {spawn:options.spawn};
+  const deps = {spawn:options.spawn, store:options.store, workspaceKey:options.workspaceKey};
   const listed = await listCheckpoints(root, deps);
   if (!active()) return;
   if (!listed.ok) {
@@ -158,13 +262,13 @@ async function showCheckpoints(v, options = {}) {
   const rows = [captureRow, ...rowsFor(listed.checkpoints)];
   const choice = await scopedPicker(v, signal, 'showQuickPick', rows, {
     title: 'SleepyCode Rust: Checkpoints',
-    placeHolder: 'Read-only listing · restore always asks first · previews keep refs indefinitely (stable prunes after 30 days)',
+    placeHolder: 'Restore always asks first · finished turns are captured automatically · refs older than 30 days are pruned',
     canPickMany: false,
     ignoreFocusOut: true,
   });
   if (!choice || !active() || !rows.includes(choice)) return;
   if (choice.action === 'capture') {
-    const captured = await captureTree(root, deps);
+    const captured = await captureAndRecord(root, deps);
     if (!active()) return;
     if (!captured.ok) { await v.window.showInformationMessage('Checkpoint could not be captured. Check that Git is available in this workspace.'); return; }
     await v.window.showInformationMessage('Checkpoint ' + captured.tree.slice(0, 8) + ' captured. Restore it later from this list.');
@@ -182,4 +286,4 @@ async function showCheckpoints(v, options = {}) {
   await v.window.showInformationMessage(restored.noop ? 'Already at checkpoint ' + choice.tree.slice(0, 8) + '. Nothing changed.' : 'Restored checkpoint ' + choice.tree.slice(0, 8) + '.');
 }
 
-module.exports = {REF_PREFIX, MAX_ROWS, MAX_OUTPUT_BYTES, TIMEOUT_MS, TREE_RE, cleanEnv, runGit, captureTree, parseRefList, listCheckpoints, restoreTree, rowsFor, showCheckpoints};
+module.exports = {REF_PREFIX, MAX_ROWS, MAX_OUTPUT_BYTES, TIMEOUT_MS, TREE_RE, MANIFEST_KEY, RETENTION_MS, PRUNE_INTERVAL_MS, MAX_MANIFEST_ENTRIES, cleanEnv, runGit, captureTree, captureAndRecord, parseRefList, listCheckpoints, deleteRef, restoreTree, rowsFor, showCheckpoints, loadManifest, saveManifest, recordCapture, prunePlan, pruneExpired, manifestKey};

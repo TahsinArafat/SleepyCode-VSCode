@@ -348,6 +348,31 @@ class Controller {
     try{await this.account().openSettings();}
     catch{this.error='Preview settings could not be opened.';this.post();}
   }
+  // Per-turn git checkpoint (private mode only, fire-and-forget): captures
+  // the tree after a finished turn so it can be restored from the
+  // Checkpoints command. Single-flight, epoch-scoped, and never blocks or
+  // fails the conversation. Session-only and locked modes capture nothing.
+  captureTurnCheckpoint(job){
+    if(!job||this._disposed||job.checkpointRequested||this.historyMode!=='private')return;
+    job.checkpointRequested=true;
+    const epoch=this.historyEpoch,workspaceKey=this.workspaceKey();
+    const {trustedRoot}=require('./memory.cjs');
+    const root=trustedRoot(this.v);
+    if(!root||!workspaceKey)return;
+    if((this.checkpointPending||0)>=1)return;
+    this.checkpointPending=(this.checkpointPending||0)+1;
+    const active=()=>this.isPresentation(epoch)&&!this._disposed;
+    (async()=>{
+      try{
+        const cp=require('./checkpoints.cjs');
+        const result=await cp.captureAndRecord(root,{spawn:this.deps.gitSpawn,store:this.c.globalState,workspaceKey});
+        if(!active())return;
+        if(result?.ok)this.log('info','checkpoint.captured');
+        else this.log('warn','checkpoint.failed',result?.reason);
+      }catch{/* checkpoint capture is best-effort, never a chat blocker */}
+      finally{this.checkpointPending--;}
+    })();
+  }
   async openUsage(){
     if(this._disposed)return;
     const epoch=this.historyEpoch,initialView=this.view;
@@ -421,7 +446,7 @@ class Controller {
     const epoch=this.historyEpoch,initialView=this.view;
     this.checkpointsRun={epoch,view:initialView};
     try{
-      await require('./checkpoints.cjs').showCheckpoints(this.v,{signal:this.privacyAbort.signal,spawn:this.deps.gitSpawn,
+      await require('./checkpoints.cjs').showCheckpoints(this.v,{signal:this.privacyAbort.signal,spawn:this.deps.gitSpawn,store:this.c.globalState,workspaceKey:this.workspaceKey(),
         stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.checkpointsRun?.epoch===epoch});
     }catch(e){
       if(this.isPresentation(epoch))this.error='Checkpoints could not be opened.';this.post();
@@ -631,6 +656,7 @@ class Controller {
       }
       this.notify({subtitle:'Reply ready',message:this.named?('Reply finished in '+this.named.name+'.'):'Reply finished.',kind:'info'});
       this.recordTurnUsage(job,model,reply,text);
+      this.captureTurnCheckpoint(job);
     }catch(e){
       if(!current())return;
       this.killCore();

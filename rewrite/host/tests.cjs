@@ -306,6 +306,44 @@ test('finished turns record gateway counts, labelled estimates, or nothing when 
   assert.ok(!store.has('sleepycode.usage'),'stable key untouched');
   h.dispose();
 });
+test('finished turns capture a per-turn checkpoint in private mode only, never session-only',async()=>{
+  const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-ckpt-ctrl-')));
+  try{
+    const {execFile}=require('node:child_process');
+    const git=(args)=>new Promise((res,rej)=>execFile('git',args,{cwd:d,env:{...process.env,GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'safe.directory',GIT_CONFIG_VALUE_0:'*'}},(e,o,se)=>e?rej(new Error(se||e.message)):res(o)));
+    await git(['init','-q']);await git(['config','user.email','fixture@example.com']);await git(['config','user.name','Fixture']);
+    await writeFile(path.join(d,'a.txt'),'one\n');await git(['add','-A']);await git(['commit','-qm','one']);
+    const store=new Map();
+    const worker={dead:false,close(){},request:async(op,fields)=>{
+      if(op==='begin')return{turn:1,state:{entries:[{role:'user',text:fields.text}],omitted:0},messages:[{role:'system',content:'s'},{role:'user',content:fields.text}]};
+      if(op==='finish')return{state:{entries:[{role:'user',text:'u'},{role:'assistant',text:'r'}],omitted:0}};
+      throw Error('unexpected '+op);
+    }};
+    const v={env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:d,toString:()=>'file://'+d}}],
+      getConfiguration:()=>({get:(k,f)=>f})},
+      window:{state:{focused:true},showInformationMessage:async()=>{}}};
+    const ctx={storageUri:{scheme:'file',fsPath:path.join(d,'storage')},extensionPath:'',extensionUri:{fsPath:d},globalState:{get:(k,def)=>store.has(k)?store.get(k):def,update:async(k,val)=>{store.set(k,val);}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+    const account={snapshot:()=>({status:'signedIn',model:'fixture/model'}),binding:()=>({}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fixture-token',model:'fixture/model'})};
+    const bridge={Bridge:class{constructor(){return worker;}},inference:async()=>({text:'fixture reply'}),executable:()=>'/never'};
+    const h=new Controller(ctx,v,{account,bridge,bin:'/never'});
+    h.syncPrivacy=()=>false;h.view={visible:true,webview:{postMessage:async()=>true}};
+    h.worker=worker;h.boot=async()=>worker;
+    const until=async(fn)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,10));}assert.fail('per-turn checkpoint did not land');};
+
+    h.historyMode='sessionOnly';
+    await h.send('session-only fixture');
+    await new Promise(r=>setTimeout(r,150));
+    let refs=await git(['for-each-ref','refs/sleepycoderust/checkpoints','--format=%(refname)']);
+    assert.equal(refs.trim(),'', 'session-only turn captures nothing');
+
+    h.historyMode='private';
+    await h.send('private fixture message');
+    await until(()=>[...store.keys()].some(k=>k.startsWith('sleepycoderust.checkpointManifest')));
+    refs=await git(['for-each-ref','refs/sleepycoderust/checkpoints','--format=%(refname)']);
+    assert.match(refs,/refs\/sleepycoderust\/checkpoints\/[0-9a-f]{40}/);
+    h.dispose();
+  }finally{await rm(d,{recursive:true,force:true});}
+});
 test('project memory injects on send only when enabled and trusted, and never persists into state',async()=>{
   const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-mem-send-')));
   try{

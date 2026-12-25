@@ -280,7 +280,7 @@ test('checkpoints capture/list/restore uses preview refs and always confirms res
   assert.ok(ids.has(current+'checkpoints'),'contributed: checkpoints');
   const row=commands.find(r=>code(r[0])==='checkpoints');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'checkpoints');
-  assert.match(row[3],/modal confirmation/);assert.match(row[3],/kept indefinitely/);
+  assert.match(row[3],/modal confirmation/);assert.match(row[3],/30-day prune/);assert.match(row[3],/private mode/);
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
   const ck=fs.readFileSync(path.join(root,'rewrite/host/checkpoints.cjs'),'utf8');
   assert.ok(h.includes('sleepycoderust.checkpoints'),'registered: checkpoints');
@@ -290,6 +290,10 @@ test('checkpoints capture/list/restore uses preview refs and always confirms res
   assert.ok(ck.includes("'apply', '--binary'"),'patch restore');
   assert.ok(ck.includes('Restore checkpoint'),'modal restore confirmation');
   assert.ok(ck.includes('trustedRoot'),'trusted local workspace only');
+  assert.ok(ck.includes("MANIFEST_KEY = 'sleepycoderust.checkpointManifest.v1.'"),'preview manifest key');
+  assert.ok(ck.includes('RETENTION_MS'),'30-day retention');
+  assert.ok(ck.includes('pruneExpired'),'manifest-driven prune');
+  assert.ok(h.includes('captureTurnCheckpoint'),'per-turn capture wired');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/checkpoints.cjs'"),'packaged: checkpoints.cjs');
 });

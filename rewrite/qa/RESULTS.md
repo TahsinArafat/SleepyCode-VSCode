@@ -416,3 +416,26 @@ nothing is force-removed. The main checkout, locked trees and outside-root
 trees are never removed, picker rows still never carry full paths, and
 locking/merging/comparing/running remain unavailable. Chat stays bound to
 the main checkout. No real repository was created or removed in this run.
+
+## Per-turn checkpoints and prune (local source)
+
+The offline Rust suite passed **75 tests**. Node host tests passed **286
+tests** (host plus compatibility matrix, including manifest/prune unit
+tests against a real temp git repo and a controller test proving per-turn
+capture fires only in private mode). The real-worker journeys passed
+(account 4, attachments 14, file-edits 14, history 7, private-history 7).
+The Chromium panel suite passed **592 checks**. The signed-out host probe
+still sent one **378-byte** state frame with no child start, storage write,
+fetch, watcher or secret read.
+
+Finished turns are now captured automatically (private mode only,
+single-flight, fire-and-forget like the archive) into preview checkpoint
+refs, so every turn has a restorable pre-state; session-only and locked
+modes capture nothing. A preview-owned manifest
+(`sleepycoderust.checkpointManifest.v1.*`, at most 200 first-seen entries
+per workspace) drives a real 30-day prune, at most daily per workspace —
+tree refs carry no creatordate, which is why stable's creatordate prune
+silently matches nothing; the preview's prune deletes by manifest time and
+never touches refs it has not recorded. No transcript file snapshots or
+linked undo stacks were added. No real repository was mutated beyond temp
+fixtures in this run.

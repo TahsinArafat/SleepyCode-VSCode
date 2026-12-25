@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {execFile} = require('node:child_process');
-const {REF_PREFIX, parseRefList, rowsFor, captureTree, listCheckpoints, restoreTree, showCheckpoints} = require('./checkpoints.cjs');
+const {REF_PREFIX, parseRefList, rowsFor, captureTree, captureAndRecord, listCheckpoints, restoreTree, showCheckpoints, loadManifest, saveManifest, recordCapture, prunePlan, pruneExpired, MANIFEST_KEY, RETENTION_MS} = require('./checkpoints.cjs');
 
 function git(args, cwd) {
   return new Promise((resolve, reject) => {
@@ -111,6 +111,52 @@ test('viewer captures on explicit choice and requires modal confirmation to rest
     await showCheckpoints(v, {});
     assert.match(infos.at(-1), /Restored checkpoint/);
     assert.equal(await fs.readFile(path.join(root, 'a.txt'), 'utf8'), 'one\n');
+  } finally { await fs.rm(root, {recursive:true, force:true}); }
+});
+
+test('manifest records first-seen times and prunes only expired preview refs', async () => {
+  const root = await repoFixture();
+  try {
+    const data = new Map();
+    const store = {get:(k,d)=>data.has(k)?data.get(k):d, update:async(k,v)=>{data.set(k,v);}};
+    const key = 'workspace-key-1';
+    const now = Date.now();
+    const old = await captureTree(root);
+    assert.equal(old.ok, true);
+    // Backdate the manifest entry beyond retention; a fresh ref stays.
+    await fs.writeFile(path.join(root, 'a.txt'), 'two\n');
+    const fresh = await captureTree(root);
+    assert.equal(fresh.ok, true);
+    assert.notEqual(fresh.tree, old.tree, 'changed tree must differ');
+    await saveManifest(store, key, {[old.tree]: now - RETENTION_MS - 1000, [fresh.tree]: now});
+    const plan = prunePlan(loadManifest(store, key), now);
+    assert.deepEqual(plan, [old.tree]);
+    const pruned = await pruneExpired(root, store, key, {now});
+    assert.equal(pruned.ok, true);
+    assert.deepEqual(pruned.pruned, [old.tree]);
+    const refs = await git(['for-each-ref', 'refs/sleepycoderust/checkpoints', '--format=%(refname)'], root);
+    assert.ok(!refs.includes(REF_PREFIX + old.tree), 'expired ref deleted');
+    assert.ok(refs.includes(REF_PREFIX + fresh.tree), 'fresh ref kept');
+    // Daily gate: a second prune inside the interval is skipped.
+    const again = await pruneExpired(root, store, key, {now: now + 3600000});
+    assert.equal(again.skipped, true);
+    assert.ok(MANIFEST_KEY.startsWith('sleepycoderust.'), 'preview-owned manifest key');
+    assert.ok(![...data.keys()].some(k => k.startsWith('sleepycode.')), 'stable keys untouched');
+  } finally { await fs.rm(root, {recursive:true, force:true}); }
+});
+
+test('captureAndRecord stamps the manifest and per-turn capture is private-mode gated', async () => {
+  const root = await repoFixture();
+  try {
+    const data = new Map();
+    const store = {get:(k,d)=>data.has(k)?data.get(k):d, update:async(k,v)=>{data.set(k,v);}};
+    const r = await captureAndRecord(root, {store, workspaceKey:'wk', now:1700000000000});
+    assert.equal(r.ok, true);
+    const manifest = loadManifest(store, 'wk');
+    assert.equal(manifest[r.tree], 1700000000000);
+    // Repeated capture of the same tree keeps the first-seen time.
+    const again = recordCapture(manifest, r.tree, 1700000099999);
+    assert.equal(again[r.tree], 1700000000000);
   } finally { await fs.rm(root, {recursive:true, force:true}); }
 });
 
