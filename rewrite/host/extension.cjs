@@ -403,7 +403,7 @@ class Controller {
     this.agentsRun={epoch,view:initialView};
     const current=()=>this.isPresentation(epoch)&&this.view===initialView&&this.agentsRun?.epoch===epoch;
     try{
-      await require('./agents.cjs').showAgents(this.v,this.account(),{signal:this.privacyAbort.signal,stillCurrent:current,
+      await require('./agents.cjs').showAgents(this.v,this.account(),{signal:this.privacyAbort.signal,stillCurrent:current,store:this.c.globalState,
         onProfile:async id=>{
           if(!current())return;
           this.v.window.showInformationMessage?.('Supervised workflows (' + id + ') run through the bounded child flow in the chat sidebar; the roster itself starts nothing.');
@@ -581,7 +581,19 @@ class Controller {
       this.error='The displayed file attachment changed. Review it before sending; no message was sent.';this.post();return;
     }
     this.error='';this.notice='';this.proposal=null;this.filePlans?.clear();
-    const job={abort:new AbortController(),id:crypto.randomUUID(),epoch:this.historyEpoch};this.job=job;this.post();
+    // Leading @agent routing (custom agents only): strip the token and
+    // frame the agent prompt as data. Unmatched mentions stay literal.
+    // Private mode only, like the usage log: session-only/locked chat must
+    // not read or write any store.
+    let routedText=text,agentContext='';
+    if(this.historyMode==='private'){
+      try{
+        const customs=require('./custom-agents.cjs');
+        const hit=customs.parseMention(text,customs.loadAgents(this.c.globalState));
+        if(hit&&hit.text){routedText=hit.text;agentContext=customs.agentContext(hit.agent);}
+      }catch{/* custom routing is best-effort, never a send blocker */}
+    }
+    const job={abort:new AbortController(),id:crypto.randomUUID(),epoch:this.historyEpoch,agentContext};this.job=job;this.post();
     const current=()=>this.isPresentation(job.epoch)&&this.job===job;
     try{
       await this.load();if(!current())return;
@@ -598,7 +610,7 @@ class Controller {
         if(latest.capacity && (latest.capacity.recordsRemaining<2 || latest.capacity.bytesRemaining<Buffer.byteLength(text)+1)){
           this.error='Named-thread storage is full. No model request was made. Clear saved messages or use workspace chat.';return;
         }
-        job.namedBefore=this.base;job.namedMeta={id:prior.id,revision:prior.revision};job.text=text;
+        job.namedBefore=this.base;job.namedMeta={id:prior.id,revision:prior.revision};job.text=routedText;
       }
       if(ref){
         const still=await fs.recheck(ref,job.abort.signal);if(!current())return;
@@ -627,8 +639,8 @@ class Controller {
       if(ref?.intent==='proposeEdits'){
         job.fileMode=true;job.receipt=this.plans().prepare(ref);
         if(!job.receipt){this.error='Review these files specifically for edit proposals before sending.';return;}
-        beginPayload={text,edit_files_context:ref.snapshot.text,edit_file_count:ref.snapshot.files.length};
-      }else beginPayload=ref?{text,read_only_context:ref.snapshot.text}:{text,context:selected?.text||''};
+        beginPayload={text:routedText,edit_files_context:ref.snapshot.text,edit_file_count:ref.snapshot.files.length};
+      }else beginPayload=ref?{text:routedText,read_only_context:ref.snapshot.text}:{text:routedText,context:selected?.text||''};
       // Opt-in project memory: read fresh on this send, framed as data by the
       // native core. Disabled or untrusted/remote workspaces inject nothing.
       try{
@@ -647,6 +659,7 @@ class Controller {
         const index=await require('./marketplace.cjs').skillIndexForContext(this.v,this.c,this.deps.marketplace||{});
         if(index)beginPayload.skill_context=index;
       }catch{/* skill index is best-effort context, never a send blocker */}
+      if(agentContext)beginPayload.agent_context=agentContext;
       const begin=await worker.request('begin',beginPayload);if(!current())return;
       if(ref){
         // Entitlement lookup happens asynchronously and may take seconds. Revalidate
@@ -655,7 +668,7 @@ class Controller {
         if(!still){fs.clear();this.killCore();this.error='An attached file or destination changed while preparing the request. Nothing was sent.';return;}
         fs.clear();
       }
-      job.turn=begin.turn;if(this.draft===text)this.draft='';this.setState(begin.state);this.selection=null;this.persist();this.appendArchive('user',text);this.post();
+      job.turn=begin.turn;if(this.draft===text)this.draft='';this.setState(begin.state);this.selection=null;this.persist();this.appendArchive('user',routedText);this.post();
       job.startedAt=Date.now();job.requestChars=begin.messages.reduce((n,m)=>n+(typeof m?.content==='string'?m.content.length:0),0);
       const b=this.deps.bridge||require('./bridge.cjs');
       const inferred=await b.inference(this.deps.bin||b.executable(this.c.extensionPath),
@@ -679,7 +692,7 @@ class Controller {
         }
       }
       if(job.namedMeta){
-        job.committing=true;const saved=await this.book().call('complete',{...job.namedMeta,user:text,assistant:storedReply});job.committing=false;
+        job.committing=true;const saved=await this.book().call('complete',{...job.namedMeta,user:routedText,assistant:storedReply});job.committing=false;
         if(!current())return;this.setThread(saved);job.namedSaved=true;this.killCore(); // next turn must use the exact committed whole-pair window
       }else{this.setState(result.state);this.persist();this.appendArchive('assistant',storedReply);}
       if(job.fileMode&&result.fileEdits!==undefined){

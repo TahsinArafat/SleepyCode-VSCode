@@ -228,23 +228,30 @@ test('repository index is a bounded session-retained index, never a persistent c
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/repo-index.cjs'"),'packaged: repo-index.cjs');
 });
-test('agents roster is partial and read-only; custom agents are never imported',()=>{
+test('agents roster covers built-ins and preview-owned customs without importing stable agents',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));
   assert.ok(ids.has(current+'agents'),'contributed: agents');
   const row=commands.find(r=>code(r[0])==='agents');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'agents');
-  assert.match(row[3],/read-only roster/);assert.match(row[3],/starts nothing by itself/);
+  assert.match(row[3],/custom agents/);assert.match(row[3],/starts nothing by itself/);assert.match(row[3],/never read/);
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
   const a=fs.readFileSync(path.join(root,'rewrite/host/agents.cjs'),'utf8');
   const prof=fs.readFileSync(path.join(root,'rewrite/host/agent-profiles.cjs'),'utf8');
+  const cust=fs.readFileSync(path.join(root,'rewrite/host/custom-agents.cjs'),'utf8');
   assert.ok(h.includes('sleepycoderust.agents'),'registered: agents');
   assert.ok(a.includes("require('./agent-profiles.cjs')"),'roster reads the fixed profiles');
   assert.ok(a.includes("'default'"),'default chat row');
-  assert.ok(!a.includes('customAgents')&&!a.includes('@agent'),'no custom-agent import or routing');
   assert.ok(prof.includes("plan: profile(")&&prof.includes("explore: profile(")&&prof.includes("review: profile("),'fixed built-in profiles');
+  assert.ok(cust.includes("AGENTS_KEY = 'sleepycoderust.customAgents'"),'preview custom-agent key');
+  assert.ok(!cust.includes("'sleepycode.customAgents'"),'must not read the stable custom-agent key');
+  assert.ok(cust.includes('parseMention'),'leading @agent routing');
+  assert.ok(h.includes('agent_context'),'send passes agent_context');
+  const rs=fs.readFileSync(path.join(root,'rewrite/core/src/session.rs'),'utf8');
+  assert.ok(rs.includes('agent_context')&&rs.includes('AGENT_BYTES'),'rust agent field and bound');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/agents.cjs'"),'packaged: agents.cjs');
   assert.ok(pkg.includes("'rewrite/host/agent-profiles.cjs'"),'packaged: agent-profiles.cjs');
+  assert.ok(pkg.includes("'rewrite/host/custom-agents.cjs'"),'packaged: custom-agents.cjs');
 });
 test('worktrees list/create/remove uses fixed git argv, sanitized environment and containment',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));

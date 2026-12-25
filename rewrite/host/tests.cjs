@@ -379,6 +379,42 @@ test('skill index injects on send only when opted in, and never persists into st
     h.dispose();
   }finally{await rm(d,{recursive:true,force:true});}
 });
+test('leading @agent routes a custom agent prompt as ephemeral data and strips the token',async()=>{
+  const store=new Map([['sleepycoderust.customAgents',[{id:'coach',name:'Coach',prompt:'Be terse and concrete.'}]]]);
+  const begins=[];
+  const worker={dead:false,close(){},request:async(op,fields)=>{
+    if(op==='begin'){begins.push(fields);return{turn:1,state:{entries:[{role:'user',text:fields.text}],omitted:0},messages:[{role:'system',content:'s'},{role:'user',content:fields.text}]};}
+    if(op==='finish')return{state:{entries:[{role:'user',text:'u'},{role:'assistant',text:'ok'}],omitted:0}};
+    throw Error('unexpected '+op);
+  }};
+  const v={env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:'/fictional/project',toString:()=>'file:///fictional/project'}}],
+    getConfiguration:()=>({get:(k,f)=>f})},
+    window:{state:{focused:true},showInformationMessage:async()=>{}}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/fictional/storage'},extensionPath:'',extensionUri:{fsPath:'/fictional'},globalState:{get:(k,d)=>store.has(k)?store.get(k):d,update:async(k,val)=>{store.set(k,val);}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,d)=>d},subscriptions:[]};
+  const account={snapshot:()=>({status:'signedIn',model:'fixture/model'}),binding:()=>({}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fixture-token',model:'fixture/model'})};
+  const bridge={Bridge:class{constructor(){return worker;}},inference:async()=>({text:'fixture reply'}),executable:()=>'/never'};
+  const h=new Controller(ctx,v,{account,bridge,bin:'/never'});
+  h.syncPrivacy=()=>false;h.historyMode='sessionOnly';h.view={visible:true,webview:{postMessage:async()=>true}};
+  h.worker=worker;h.boot=async()=>worker;
+
+  await h.send('@coach summarize the fixture');
+  assert.equal(begins[0].text,'@coach summarize the fixture','session-only chat reads no store, so no routing');
+  assert.equal(begins[0].agent_context,undefined);
+  h.historyMode='private';
+  await h.send('@coach summarize the fixture');
+  assert.equal(begins[1].text,'summarize the fixture','mention token stripped before begin');
+  assert.match(begins[1].agent_context,/Be terse and concrete/);
+  assert.ok(!JSON.stringify(h.base).includes('Be terse'),'agent prompt never persisted');
+  assert.ok(!JSON.stringify(h.base).includes('@coach'),'stripped text is what is stored');
+
+  await h.send('@unknown hello there');
+  assert.equal(begins[2].text,'@unknown hello there','unmatched mention stays literal');
+  assert.equal(begins[2].agent_context,undefined);
+
+  await h.send('please ask @coach later');
+  assert.equal(begins[3].agent_context,undefined,'mid-message mentions never route');
+  h.dispose();
+});
 test('project memory injects on send only when enabled and trusted, and never persists into state',async()=>{
   const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-mem-send-')));
   try{

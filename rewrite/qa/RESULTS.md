@@ -503,3 +503,29 @@ without a diff surface, and Discard at the diff prompt cancels cleanly.
 Stable's model-callable memory tools remain unported (the preview has no
 tool loop); the vestigial source-cited facts store is deliberately skipped.
 No live editor diff was exercised in this run.
+
+## Custom agents with @routing (local source)
+
+The offline Rust suite passed **77 tests** (including bounded
+`agent_context` framing). Node host tests passed **300 tests** (host plus
+compatibility matrix, including custom-agent validation/routing unit tests
+and a send-path test proving private-mode-only routing with ephemeral
+framing). The real-worker journeys passed (account 4, attachments 14,
+file-edits 14, history 7, private-history 7); the `host-native` fixture
+passed with the real release worker. The Chromium panel suite passed
+**592 checks**. The signed-out host probe still sent one **378-byte** state
+frame with no child start, storage write, fetch, watcher or secret read.
+
+Preview-owned custom agents (`sleepycoderust.customAgents`, never stable's
+key) can now be created/deleted from the Agents roster with stable's
+validation rules (built-in ids cannot be shadowed; allow+deny together is
+rejected). A leading `@id` in a sent message routes to the agent in
+private mode only — session-only chat reads no store, mirroring the usage
+log and checkpoint gates the private-history journey enforces — stripping
+the token and framing the personality prompt as data (≤2 KiB, ephemeral).
+Unmatched and mid-message mentions stay literal. There is no composer pill,
+no per-agent model override, and no tool filtering (the preview chat has no
+tools). One full-suite run hit a pre-existing environment fault — the
+machine's disk at 100% free space failing the threads quota test with
+`StorageFull`; after freeing this session's own cargo artifacts the suite
+passed cleanly. No live editor was used.
