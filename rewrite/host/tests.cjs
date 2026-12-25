@@ -281,3 +281,23 @@ test('project memory injects on send only when enabled and trusted, and never pe
     h.dispose();
   }finally{await rm(d,{recursive:true,force:true});}
 });
+test('Controller Index command is presentation-scoped and single-flight',async()=>{
+  const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-idx-')));
+  try{
+    const {mkdir}=require('node:fs/promises');await mkdir(path.join(d,'src'),{recursive:true});
+    await writeFile(path.join(d,'src','a.ts'),"import {b} from './b';\nexport function alpha() {}\n");
+    await writeFile(path.join(d,'src','b.ts'),'export class Beta {}\n');
+    const picks=[],infos=[];
+    const v={version:'1.99.0',env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:d,toString:()=>'file://'+d}}],getConfiguration:()=>({get:(k,f)=>f})},
+      window:{state:{focused:false},showInformationMessage:async m=>{infos.push(m);},showQuickPick:async items=>{picks.push(items);return undefined;}}};
+    const ctx={storageUri:{scheme:'file',fsPath:path.join(d,'storage')},extensionPath:'',extensionUri:{fsPath:d},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+    const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined}});
+    h.syncPrivacy=()=>false;
+    await Promise.all([h.openIndex(),h.openIndex()]);
+    assert.equal(picks.length,1,'overlapping Index commands share one scan view');
+    assert.ok(picks[0].some(r=>/files indexed/.test(r.label)));
+    assert.ok(!JSON.stringify(picks[0]).includes('alpha() {}'),'file content is not retained or displayed');
+    assert.equal(h.indexRun,null);
+    h.dispose();
+  }finally{await rm(d,{recursive:true,force:true});}
+});

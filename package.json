@@ -156,6 +156,10 @@
       {
         "command": "sleepycoderust.memory",
         "title": "SleepyCode Rust: Project Memory"
+      },
+      {
+        "command": "sleepycoderust.index",
+        "title": "SleepyCode Rust: Repository Index"
       }
     ],
     "keybindings": [

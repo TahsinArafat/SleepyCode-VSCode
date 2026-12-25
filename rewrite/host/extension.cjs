@@ -339,6 +339,17 @@ class Controller {
     try{await require('./memory.cjs').openProjectMemory(this.v);}
     catch{this.v.window.showInformationMessage?.('Project memory could not be opened. Check the workspace folder permissions.');this.post();}
   }
+  async openIndex(){
+    if(this._disposed||this.indexRun)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    this.indexRun={epoch,view:initialView};
+    try{
+      await require('./repo-index.cjs').showIndex(this.v,{signal:this.privacyAbort.signal,
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.indexRun?.epoch===epoch});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='The repository index could not be summarized.';this.post();
+    }finally{if(this.indexRun?.epoch===epoch)this.indexRun=null;}
+  }
   post(extra={}){
     if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
@@ -617,6 +628,7 @@ function activate(c) {
   reg('sleepycoderust.testSystemNotification',()=>h.testSystemNotification());
   reg('sleepycoderust.usage',()=>h.openUsage());
   reg('sleepycoderust.memory',()=>h.openMemoryFile());
+  reg('sleepycoderust.index',()=>h.openIndex());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};
