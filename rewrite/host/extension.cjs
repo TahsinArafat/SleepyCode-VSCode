@@ -334,6 +334,11 @@ class Controller {
       if(this.isPresentation(epoch))this.error='Usage and limits could not be loaded.';this.post();
     }finally{if(this.usageRun?.epoch===epoch)this.usageRun=null;}
   }
+  async openMemoryFile(){
+    if(this._disposed)return;
+    try{await require('./memory.cjs').openProjectMemory(this.v);}
+    catch{this.v.window.showInformationMessage?.('Project memory could not be opened. Check the workspace folder permissions.');this.post();}
+  }
   post(extra={}){
     if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
@@ -471,6 +476,18 @@ class Controller {
         if(!job.receipt){this.error='Review these files specifically for edit proposals before sending.';return;}
         beginPayload={text,edit_files_context:ref.snapshot.text,edit_file_count:ref.snapshot.files.length};
       }else beginPayload=ref?{text,read_only_context:ref.snapshot.text}:{text,context:selected?.text||''};
+      // Opt-in project memory: read fresh on this send, framed as data by the
+      // native core. Disabled or untrusted/remote workspaces inject nothing.
+      try{
+        const mem=require('./memory.cjs');
+        if(mem.memoryEnabled(this.v)){
+          const root=mem.trustedRoot(this.v);
+          if(root){
+            const memory=mem.injectable(await mem.readProjectMemory(root,(this.deps.memory||{})));
+            if(memory)beginPayload.memory_context=memory;
+          }
+        }
+      }catch{/* memory is best-effort context, never a send blocker */}
       const begin=await worker.request('begin',beginPayload);if(!current())return;
       if(ref){
         // Entitlement lookup happens asynchronously and may take seconds. Revalidate
@@ -599,6 +616,7 @@ function activate(c) {
   for(const id of ['sleepycoderust.openLogs','sleepycoderust.copyLogs','sleepycoderust.copyMemoryReport','sleepycoderust.saveHeapSnapshot'])reg(id,()=>h[id.slice('sleepycoderust.'.length)]());
   reg('sleepycoderust.testSystemNotification',()=>h.testSystemNotification());
   reg('sleepycoderust.usage',()=>h.openUsage());
+  reg('sleepycoderust.memory',()=>h.openMemoryFile());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};

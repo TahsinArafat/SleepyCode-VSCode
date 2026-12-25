@@ -6,7 +6,7 @@
 
 ## Stable settings
 
-The names below start with `sleepycode.` in stable. **None** of those 16 setting IDs is read as a Rust preview setting. There are two preview-specific settings: `sleepycoderust.archiveHistory` (off by default), an opt-in paged archive, *not* a setting import or an index; and `sleepycoderust.systemNotifications` (on by default), which gates the preview's native OS notifications. Old settings and their defaults do not transfer.
+The names below start with `sleepycode.` in stable. **None** of those 16 setting IDs is read as a Rust preview setting. There are three preview-specific settings: `sleepycoderust.archiveHistory` (off by default), an opt-in paged archive, *not* a setting import or an index; `sleepycoderust.systemNotifications` (on by default), which gates the preview's native OS notifications; and `sleepycoderust.memoryContext` (off by default), which gates injecting `.sleepycode/memory.md` on send. Old settings and their defaults do not transfer.
 
 | Stable setting | Old default | Conversion | Current path or action |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ Left IDs are under `sleepycode.`; targets, wherever present, are under `sleepyco
 | `focus` | Equivalent action | `focus` | Focuses the Rust chat. |
 | `settings` | Partial | `settings` | Account/model menu only; it does not reproduce the stable settings pages. |
 | `usage` | Partial | `usage` | Shows a read-only picker of the preview's own SleepyAI figures: balance, monthly spend/allowance, 5h/24h/7d/30d window costs and limits, free tokens and rpm limit. The Rust core projects only bounded numbers (no email, tier text or upstream detail), and the local 90-day token log is not ported. A signed-in identity alone is not a usage report; figures come from the live `usage` account operation. |
-| `memory` | Not supported | — | No legacy project-memory editor. Named-thread search is not project instructions/memory. |
+| `memory` | Partial | `memory` | Opens (seeding if absent) the shared workspace `.sleepycode/memory.md` in the editor. With the preview-only `sleepycoderust.memoryContext` setting on, the first 8 KiB is read fresh on each send and framed by the Rust core as data; it is never persisted into transcript state and never injected in remote or untrusted workspaces. The stable memory tools and review flow are not ported. |
 | `marketplace` | Not supported | — | No skill discovery or installation UI. |
 | `clear` | Different: never alias | `threads` | Choose **Create** to start a new thread; do **not** map to Rust `clear`. Preserve the old thread. |
 | `testSystemNotification` | Equivalent action | `testSystemNotification` | Shows a preview native toast (macOS `osascript`, Windows PowerShell helper, Linux D-Bus/`notify-send` helper) and reports whether it was queued. The stable command ID and setting are never reused. |

@@ -120,7 +120,7 @@ test('native notification test is preview-scoped and the setting never reuses th
   const row=commands.find(r=>code(r[0])==='testSystemNotification');
   assert.equal(row[1],'Equivalent action');assert.equal(code(row[2]),'testSystemNotification');
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'systemNotifications']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications']);
   const opt=c.configuration.properties[current+'systemNotifications'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,true);assert.equal(opt.scope,'application');
   assert.ok(!Object.hasOwn(c.configuration.properties,'sleepycode.systemNotifications'),'must not reuse the stable setting key');
@@ -154,10 +154,32 @@ test('usage is a partial preview command backed by a bounded numeric account ope
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/usage.cjs'"),'packaged: usage.cjs');
 });
+test('project memory is partial, opt-in, and shares the workspace file without importing stable settings',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'memory'),'contributed: memory');
+  const row=commands.find(r=>code(r[0])==='memory');
+  assert.equal(row[1],'Partial');assert.equal(code(row[2]),'memory');
+  assert.match(row[3],/memoryContext/);assert.match(row[3],/never persisted into transcript state/);
+  const c=preview.contributes;
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications']);
+  const opt=c.configuration.properties[current+'memoryContext'];
+  assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const m=fs.readFileSync(path.join(root,'rewrite/host/memory.cjs'),'utf8');
+  const rs=fs.readFileSync(path.join(root,'rewrite/core/src/session.rs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.memory'),'registered: memory');
+  assert.ok(h.includes('memory_context'),'send passes memory_context');
+  assert.ok(m.includes("'.sleepycode/memory.md'")||m.includes('path.join(root,'),'shared workspace path');
+  assert.ok(m.includes('memoryContext'),'preview setting key');
+  assert.ok(rs.includes('memory_context'),'rust memory field');
+  assert.ok(rs.includes('MEMORY_BYTES'),'rust memory bound');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  assert.ok(pkg.includes("'rewrite/host/memory.cjs'"),'packaged: memory.cjs');
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'systemNotifications']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications']);
   const opt=c.configuration.properties[current+'archiveHistory'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
   for(const {command} of c.commands)assert.ok(command.startsWith(current));

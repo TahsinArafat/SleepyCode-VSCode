@@ -207,3 +207,25 @@ dashboard `*USD` aliases); email, tier text and upstream detail never cross
 the boundary, and failures map to fixed copy. The stable local 90-day token
 log is deliberately not ported. No real account, installer or live editor was
 used in this run.
+
+## Project memory (local source)
+
+The offline Rust suite passed **73 tests** (including the new orthogonal
+memory-context test). Node host tests passed **217 tests** (including 5 memory
+module tests and the Controller send-path test) and the compatibility matrix
+**10 tests**; the real-worker journeys passed **4 tests** and the
+private-history journey **7 tests**. The Chromium panel suite passed **592
+checks**. The signed-out host probe still sent one **378-byte** state frame
+with no child start, storage write, fetch, watcher or secret read, and a
+9,200-byte shell. The `host-native` fixture passed with the real release worker.
+
+The preview now contributes `sleepycoderust.memory`: it opens (seeding if
+absent) the shared workspace `.sleepycode/memory.md` in the editor — the same
+relative path stable uses, so one file serves both. Injection is opt-in via
+the preview-only `sleepycoderust.memoryContext` setting (default off): the
+first 8 KiB is read fresh on each send in a trusted local workspace and framed
+by the Rust core as data (`project-memory` tags), composing with selection or
+file context instead of conflicting with it. Memory is never persisted into
+transcript state, never injected in remote or untrusted workspaces, and the
+stable memory tools/review flow are not ported. No real workspace, installer
+or live editor was used in this run.

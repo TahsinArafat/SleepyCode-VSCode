@@ -152,6 +152,10 @@
       {
         "command": "sleepycoderust.usage",
         "title": "SleepyCode Rust: Usage & Limits"
+      },
+      {
+        "command": "sleepycoderust.memory",
+        "title": "SleepyCode Rust: Project Memory"
       }
     ],
     "keybindings": [
@@ -215,6 +219,12 @@
           "default": true,
           "scope": "application",
           "description": "Show native SleepyCode Rust system notifications (reply ready) when VS Code is not focused. The Test System Notification command queues a preview toast regardless of focus."
+        },
+        "sleepycoderust.memoryContext": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Inject the first 8 KiB of .sleepycode/memory.md as data context on each send, in a trusted local workspace only. Off by default; enabling it sends that file to SleepyAI with every message."
         }
       }
     }
