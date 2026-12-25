@@ -56,7 +56,7 @@ class Controller {
     const scope=privateOK?id:undefined,binding=signed?(identity||a):undefined;
     if(mode===this.historyMode&&scope===this.privateId&&workspace===(this.privateWorkspace??null)&&binding===this.sessionBinding)return false;
     const retained=this.space;this.privacyAbort.abort();this.privacyAbort=new AbortController();
-    this.draftCheck?.finish(true);this.historyRun?.abort.abort();this.historyRun=null;
+    this.draftCheck?.finish(true);this.historyRun?.abort.abort();this.historyRun=null;this.dropIndex();
     this.job?.abort.abort();this.job=null;this.killCore();this.fileRefs?.clear();this.filePlans?.clear();
     this.closePeek?.();this.closePeek=null;this.threadBook?.dispose();this.threadBook=undefined;this.archiveInstance=undefined;
     this.closeEditTabs?.();this.closeEditTabs=null;this.previewTexts.clear();this.draft='';this.selection=null;this.proposal=null;this.named=undefined;this.failedRestore=false;
@@ -414,10 +414,34 @@ class Controller {
     this.indexRun={epoch,view:initialView};
     try{
       await require('./repo-index.cjs').showIndex(this.v,{signal:this.privacyAbort.signal,
-        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.indexRun?.epoch===epoch});
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.indexRun?.epoch===epoch,
+        retain:summary=>{if(this.isPresentation(epoch))this.retainIndex(summary,epoch);}});
     }catch(e){
       if(this.isPresentation(epoch))this.error='The repository index could not be summarized.';this.post();
     }finally{if(this.indexRun?.epoch===epoch)this.indexRun=null;}
+  }
+  // Session-retained index: memory only, refreshed per-file on save, dropped
+  // on privacy-scope change and dispose. Never persisted to disk or state.
+  retainIndex(summary,epoch){
+    this.repoIndex=summary;this.repoIndexEpoch=epoch;
+    this.watchIndexSaves();
+  }
+  watchIndexSaves(){
+    if(this.indexWatch||this._disposed||typeof this.v.workspace?.onDidSaveTextDocument!=='function')return;
+    this.indexWatch=this.v.workspace.onDidSaveTextDocument(doc=>{
+      const index=this.repoIndex;if(!index||this._disposed)return;
+      try{
+        const uri=doc?.uri;if(!uri||uri.scheme!=='file'||uri.authority)return;
+        const root=index.root;if(!root)return;
+        const rel=path.relative(root,uri.fsPath).split(path.sep).join('/');
+        if(!rel||rel.startsWith('../'))return;
+        require('./repo-index.cjs').refreshEntry(index,root,rel).catch(()=>{});
+      }catch{/* a missed refresh only stales one entry; re-running Index rescan fixes it */}
+    });
+  }
+  dropIndex(){
+    this.repoIndex=undefined;this.repoIndexEpoch=undefined;
+    this.indexWatch?.dispose();this.indexWatch=undefined;
   }
   async openWorktrees(){
     if(this._disposed||this.worktreesRun)return;
@@ -727,7 +751,7 @@ class Controller {
       if(this.view===view&&view.visible===false){this.foldersWatch?.dispose();this.foldersWatch=undefined;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.post();}else if(this.view===view){this.watchWorkspace();}
     }));
   }
-  dispose(){this._disposed=true;this.privacyAbort.abort();this.foldersWatch?.dispose();this.closeEditTabs?.();this.closeEditTabs=null;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;this.diagnostics?.dispose();}
+  dispose(){this._disposed=true;this.privacyAbort.abort();this.foldersWatch?.dispose();this.closeEditTabs?.();this.closeEditTabs=null;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.dropIndex();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;this.diagnostics?.dispose();}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));

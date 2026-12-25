@@ -439,3 +439,22 @@ silently matches nothing; the preview's prune deletes by manifest time and
 never touches refs it has not recorded. No transcript file snapshots or
 linked undo stacks were added. No real repository was mutated beyond temp
 fixtures in this run.
+
+## Retained session index (local source)
+
+The offline Rust suite passed **75 tests**. Node host tests passed **288
+tests** (host plus compatibility matrix, including retained-search and
+save-refresh unit tests). The real-worker journeys passed (account 4,
+attachments 14, file-edits 14, history 7, private-history 7). The Chromium
+panel suite passed **592 checks**. The signed-out host probe still sent one
+**378-byte** state frame with no child start, storage write, fetch, watcher
+or secret read — the save watcher registers only after an explicit scan.
+
+The Index command now retains its bounded scan (1,000 files / 8 MiB /
+64 KiB per file) in memory for the session: symbol names, import edges and
+a bounded line index, never whole file bodies and never persisted to disk.
+A **Search retained index…** step offers bounded symbol (≤50) and literal
+text (≤30) search, and saved files refresh their single entry through the
+same guards. The index is dropped on privacy-scope change and dispose. It
+is still Partial: no background indexing, no semantic search, no
+architecture graph, and the index is not exposed to the model as a tool.

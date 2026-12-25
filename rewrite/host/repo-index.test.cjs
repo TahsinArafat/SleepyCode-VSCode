@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {scanIndex, rowsFor, showIndex, extractSymbols, resolveImport, MAX_ENTRY_BYTES} = require('./repo-index.cjs');
+const {scanIndex, rowsFor, showIndex, extractSymbols, resolveImport, searchSymbols, searchText, refreshEntry, MAX_ENTRY_BYTES} = require('./repo-index.cjs');
 
 async function fixture(files) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sleepy-index-'));
@@ -17,7 +17,7 @@ async function fixture(files) {
 }
 const cleanup = root => fs.rm(root, {recursive:true, force:true});
 
-test('scan counts files and symbols, resolves edges, and retains no content', async () => {
+test('scan counts files and symbols, resolves edges, and retains only bounded session entries', async () => {
   const root = await fixture({
     'src/a.ts': "import {b} from './b';\nexport function alpha() {}\nconst value = 1;\n",
     'src/b.ts': 'export class Beta {}\n',
@@ -30,16 +30,57 @@ test('scan counts files and symbols, resolves edges, and retains no content', as
     assert.equal(summary.files, 3);
     assert.ok(summary.symbols >= 3);
     assert.ok(summary.edges.some(e => e.to === 'src/b.ts'));
-    const serialized = JSON.stringify(summary);
-    assert.ok(!serialized.includes('do-not-retain-this-content-anywhere'));
-    assert.ok(!serialized.includes('hidden'));
+    assert.ok(summary.entries instanceof Map);
+    assert.equal(summary.entries.size, 3);
+    // Symbols/imports/lines are retained for search; whole-file bodies are not
+    // stored as a separate blob and ignored dirs never appear.
+    const entryText = JSON.stringify([...summary.entries.values()]);
+    assert.ok(entryText.includes('"alpha"') || entryText.includes('alpha'));
+    assert.ok(!entryText.includes('hidden'));
+    assert.ok(summary.entries.get('src/a.ts').symbols.includes('alpha'));
+    assert.ok(summary.entries.get('src/b.ts').symbols.includes('Beta'));
     const rows = rowsFor(summary);
     assert.match(rows[0].label, /3 files indexed/);
+    assert.match(rows[0].description, /retained in memory for this session only/);
     assert.ok(rows.length <= 25);
-    // Repeat scans are deterministic and independent (no retained cache).
+    // Repeat scans are deterministic and independent.
     const again = await scanIndex(root);
     assert.equal(again.files, summary.files);
     assert.equal(again.symbols, summary.symbols);
+  } finally { await cleanup(root); }
+});
+
+test('retained index supports symbol and literal-text search with bounds', async () => {
+  const root = await fixture({
+    'src/a.ts': 'export function alphaBeta() {}\nconst needleHere = 1;\n',
+    'src/b.ts': 'export class Gamma {}\n// another needleHere mention\n',
+  });
+  try {
+    const summary = await scanIndex(root);
+    const syms = searchSymbols(summary.entries, 'alpha');
+    assert.deepEqual(syms, [{file:'src/a.ts', symbol:'alphaBeta'}]);
+    assert.deepEqual(searchSymbols(summary.entries, 'zzz-nope'), []);
+    const texts = searchText(summary.entries, 'needleHere');
+    assert.equal(texts.length, 2);
+    assert.ok(texts.every(t => /needleHere/.test(t.text)));
+    assert.deepEqual(searchText(summary.entries, ''), []);
+    assert.deepEqual(searchSymbols(null, 'alpha'), []);
+  } finally { await cleanup(root); }
+});
+
+test('refreshEntry updates saved files and drops deleted or oversized ones', async () => {
+  const root = await fixture({'src/a.ts': 'export function before() {}\n'});
+  try {
+    const summary = await scanIndex(root);
+    assert.ok(summary.entries.get('src/a.ts').symbols.includes('before'));
+    await fs.writeFile(path.join(root, 'src/a.ts'), 'export function after\n'.replace('after\n','after() {}\n'));
+    assert.equal(await refreshEntry(summary, root, 'src/a.ts'), true);
+    assert.ok(summary.entries.get('src/a.ts').symbols.includes('after'));
+    assert.ok(!summary.entries.get('src/a.ts').symbols.includes('before'));
+    await fs.rm(path.join(root, 'src/a.ts'));
+    await refreshEntry(summary, root, 'src/a.ts');
+    assert.equal(summary.entries.has('src/a.ts'), false);
+    assert.equal(await refreshEntry(summary, root, '../escape.ts'), false);
   } finally { await cleanup(root); }
 });
 

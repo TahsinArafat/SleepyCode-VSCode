@@ -204,12 +204,12 @@ test('project memory is partial, opt-in, and shares the workspace file without i
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/memory.cjs'"),'packaged: memory.cjs');
 });
-test('repository index is a bounded non-retained summary, never a persistent cache',()=>{
+test('repository index is a bounded session-retained index, never a persistent cache',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));
   assert.ok(ids.has(current+'index'),'contributed: index');
   const row=commands.find(r=>code(r[0])==='index');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'index');
-  assert.match(row[3],/bounded on-demand scan/);assert.match(row[3],/never kept/);
+  assert.match(row[3],/retained in memory for the session/);assert.match(row[3],/never persisted to disk/);
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
   const idx=fs.readFileSync(path.join(root,'rewrite/host/repo-index.cjs'),'utf8');
   assert.ok(h.includes('sleepycoderust.index'),'registered: index');
@@ -217,6 +217,11 @@ test('repository index is a bounded non-retained summary, never a persistent cac
   assert.ok(idx.includes('MAX_TOTAL_BYTES'),'bounded byte cap');
   assert.ok(idx.includes('trustedRoot'),'trusted local folder only');
   assert.ok(!idx.includes('globalState'),'no persisted index');
+  assert.ok(idx.includes('searchSymbols')&&idx.includes('searchText'),'picker search over retained entries');
+  assert.ok(idx.includes('refreshEntry'),'per-file save refresh');
+  assert.ok(idx.includes('MAX_SEARCH_RESULTS'),'bounded text results');
+  assert.ok(h.includes('retainIndex')&&h.includes('dropIndex'),'controller retains and drops the index');
+  assert.ok(h.includes('onDidSaveTextDocument'),'save refresh watcher');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/repo-index.cjs'"),'packaged: repo-index.cjs');
 });
