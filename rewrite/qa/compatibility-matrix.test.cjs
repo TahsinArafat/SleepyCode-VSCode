@@ -120,7 +120,7 @@ test('native notification test is preview-scoped and the setting never reuses th
   const row=commands.find(r=>code(r[0])==='testSystemNotification');
   assert.equal(row[1],'Equivalent action');assert.equal(code(row[2]),'testSystemNotification');
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
   const opt=c.configuration.properties[current+'systemNotifications'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,true);assert.equal(opt.scope,'application');
   assert.ok(!Object.hasOwn(c.configuration.properties,'sleepycode.systemNotifications'),'must not reuse the stable setting key');
@@ -138,7 +138,7 @@ test('usage is a partial preview command backed by a bounded numeric account ope
   assert.ok(ids.has(current+'usage'),'contributed: usage');
   const row=commands.find(r=>code(r[0])==='usage');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'usage');
-  assert.match(row[3],/read-only picker/);assert.match(row[3],/90-day token log is not ported/);
+  assert.match(row[3],/preview-owned local 90-day log/);assert.match(row[3],/char-length estimates are stored/);
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
   const u=fs.readFileSync(path.join(root,'rewrite/host/usage.cjs'),'utf8');
   const br=fs.readFileSync(path.join(root,'rewrite/host/bridge.cjs'),'utf8');
@@ -153,6 +153,26 @@ test('usage is a partial preview command backed by a bounded numeric account ope
   assert.ok(wire.includes('alias = "balanceUSD"'),'dashboard field alias');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/usage.cjs'"),'packaged: usage.cjs');
+  assert.ok(pkg.includes("'rewrite/host/usage-log.cjs'"),'packaged: usage-log.cjs');
+});
+test('local usage log is preview-scoped, bounded, and never touches stable storage',()=>{
+  const settingsKeys=Object.keys(preview.contributes.configuration.properties).sort();
+  assert.deepEqual(settingsKeys,[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
+  const opt=preview.contributes.configuration.properties[current+'trackUsage'];
+  assert.equal(opt.type,'boolean');assert.equal(opt.default,true);assert.equal(opt.scope,'application');
+  const log=fs.readFileSync(path.join(root,'rewrite/host/usage-log.cjs'),'utf8');
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const br=fs.readFileSync(path.join(root,'rewrite/host/bridge.cjs'),'utf8');
+  assert.ok(log.includes("USAGE_KEY = 'sleepycoderust.usage'"),'preview usage key');
+  assert.ok(!log.includes("'sleepycode.usage'"),'must not reuse the stable usage key');
+  assert.ok(log.includes('RETENTION_MS = 90 * DAY_MS'),'90-day retention');
+  assert.ok(log.includes('MAX_RECORDS = 5000'),'5000-record cap');
+  assert.ok(h.includes('recordTurnUsage'),'send records finished turns');
+  assert.ok(h.includes("historyMode!=='private'"),'session-only chat writes nothing');
+  assert.ok(br.includes('boundedUsage'),'bridge bounds infer usage counts');
+  const iw=fs.readFileSync(path.join(root,'rewrite/core/src/infer_wire.rs'),'utf8');
+  assert.ok(iw.includes('struct Usage'),'rust bounded usage projection');
+  assert.ok(iw.includes('MAX_TOKENS'),'rust token bound');
 });
 test('project memory is partial, opt-in, and shares the workspace file without importing stable settings',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));
@@ -161,7 +181,7 @@ test('project memory is partial, opt-in, and shares the workspace file without i
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'memory');
   assert.match(row[3],/memoryContext/);assert.match(row[3],/never persisted into transcript state/);
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
   const opt=c.configuration.properties[current+'memoryContext'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
@@ -283,7 +303,7 @@ test('marketplace is a bounded preview installer with confirmation and containme
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
   const opt=c.configuration.properties[current+'archiveHistory'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
   for(const {command} of c.commands)assert.ok(command.startsWith(current));

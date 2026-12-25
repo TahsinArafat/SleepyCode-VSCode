@@ -46,11 +46,18 @@ async function showUsage(v, account, options = {}) {
   const stillCurrent = options.stillCurrent || (() => true);
   const active = () => !signal?.aborted && stillCurrent() === true;
   if (!active()) return;
+  // Local aggregates work signed out and never block the live figures below.
+  let local = [];
+  try { local = require('./usage-log.cjs').localRows(options.localRecords ? options.localRecords() : []); } catch { local = []; }
   let usage;
   try {
     usage = await account.usage();
   } catch (e) {
     if (!active()) return;
+    if (local.length) {
+      await showPicker(v, signal, local, options.resetUsage);
+      return;
+    }
     const code = e && typeof e.code === 'string' ? e.code : 'unavailable';
     const messages = {
       signed_out: 'Sign in with SleepyAI to see usage and limits.',
@@ -65,20 +72,26 @@ async function showUsage(v, account, options = {}) {
     return;
   }
   if (!active()) return;
-  const rows = rowsFor(usage, account.snapshot?.());
+  const rows = [...local, ...rowsFor(usage, account.snapshot?.())];
   if (!rows.length) {
     await v.window.showInformationMessage('No usage figures are available for this account yet.');
     return;
   }
+  await showPicker(v, signal, rows, options.resetUsage);
+}
+
+async function showPicker(v, signal, rows, resetUsage) {
+  const items = [...rows, {label: 'Reset local usage log…', description: 'Clears only this preview’s local 90-day log (SleepyAI figures unchanged)', reset: true}];
   // scopedPicker cancels the pick when the privacy signal aborts (sign-out or
   // workspace change), so a stale account's figures never stay on screen.
   const {scopedPicker} = require('./threads.cjs');
-  await scopedPicker(v, signal, 'showQuickPick', rows, {
+  const pick = await scopedPicker(v, signal, 'showQuickPick', items, {
     title: 'SleepyCode Rust: Usage & Limits',
-    placeHolder: 'Read-only · from your SleepyAI account',
+    placeHolder: 'Read-only · SleepyAI figures + local log',
     canPickMany: false,
     ignoreFocusOut: true,
   });
+  if (pick?.reset && typeof resetUsage === 'function') await resetUsage();
 }
 
 module.exports = {showUsage, rowsFor, FIELDS};

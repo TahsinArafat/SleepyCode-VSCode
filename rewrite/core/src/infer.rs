@@ -27,7 +27,7 @@ const PER_MESSAGE: usize = 64 * 1024;
 const TOKENS: u16 = 4096;
 const DEADLINE: Duration = Duration::from_secs(90);
 const INPUT_ERR: &str = "Invalid or oversized chat request.";
-type Outcome = Result<String, &'static str>;
+type Outcome = Result<wire::Reply, &'static str>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,7 +202,7 @@ fn post_chat(
     if response.content_length().is_some_and(|n| n > cap as u64) {
         return Err(wire::LARGE);
     }
-    let text = if is_sse {
+    let reply = if is_sse {
         let mut preview = preview::Preview::new(&input.api_key);
         wire::stream_with(&mut response, |text| preview.update(text, emit))?
     } else {
@@ -210,10 +210,10 @@ fn post_chat(
     };
     // A misconfigured endpoint must not accidentally bounce a bearer token into
     // the editor, even if it wrapped the echo inside an otherwise valid result.
-    if text.contains(input.api_key.as_str()) {
+    if reply.text.contains(input.api_key.as_str()) {
         return Err(preview::CREDENTIAL);
     }
-    Ok(text)
+    Ok(reply)
 }
 
 fn serve<R: BufRead, W: Write, F: FnOnce(&Input, &mut Emit<'_>) -> Outcome>(
@@ -241,17 +241,30 @@ fn serve<R: BufRead, W: Write, F: FnOnce(&Input, &mut Emit<'_>) -> Outcome>(
         send(&input, &mut delta)
     });
     match result {
-        Ok(text) => {
+        Ok(reply) => {
             #[derive(Serialize)]
             struct OkReply<'a> {
                 ok: bool,
                 text: &'a str,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                input_tokens: Option<u64>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                output_tokens: Option<u64>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                total_tokens: Option<u64>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                cache_read_tokens: Option<u64>,
             }
+            let u = reply.usage.unwrap_or_default();
             serde_json::to_writer(
                 &mut w,
                 &OkReply {
                     ok: true,
-                    text: &text,
+                    text: &reply.text,
+                    input_tokens: u.prompt_tokens,
+                    output_tokens: u.completion_tokens,
+                    total_tokens: u.total_tokens,
+                    cache_read_tokens: u.cached_tokens,
                 },
             )?;
         }

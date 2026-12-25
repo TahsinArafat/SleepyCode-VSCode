@@ -70,6 +70,13 @@ class Bridge {
   close(){if(this.dead)return;this.dead=true;for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(new Error('Native core stopped. Check that the package matches the extension host platform.'));}
     this.pending.clear();try{this.child.stdin.destroy();this.child.kill();}catch{} }
 }
+const MAX_TOKENS = 1000000000000;
+function boundedCount(v){return Number.isSafeInteger(v)&&v>=0&&v<=MAX_TOKENS?v:undefined;}
+function boundedUsage(v){
+  if(!v||typeof v!=='object')return undefined;
+  const usage={input:boundedCount(v.input_tokens),output:boundedCount(v.output_tokens),total:boundedCount(v.total_tokens),cacheRead:boundedCount(v.cache_read_tokens)};
+  return Object.values(usage).some(x=>x!==undefined)?usage:undefined;
+}
 function inference(bin,payload,signal,onPartial=()=>{},create=spawnChild){
   if(signal.aborted)return Promise.reject(new Error('Cancelled.'));
   let frame;
@@ -95,7 +102,7 @@ function inference(bin,payload,signal,onPartial=()=>{},create=spawnChild){
         return settle(msg[got?.error] || 'The request failed. Check your SleepyAI account, model and connection.');
       }
       if(typeof got.text!=='string'||Buffer.byteLength(got.text)>24*1024)return settle('The provider reply exceeded the local limit.');
-      settle(null,got.text);
+      settle(null,{text:got.text,usage:boundedUsage(got)});
     });
     child.stdin.on('error',()=>settle('The native model transport stopped.'));
     child.stdin.end(frame);
@@ -143,4 +150,4 @@ function account(bin,op,args={},signal,create=spawnChild){
     child.stdin.once('error',()=>finish('unavailable'));child.stdin.end(frame);
   });
 }
-module.exports={Bridge,inference,account,executable,platformId,reader};
+module.exports={Bridge,inference,account,executable,platformId,reader,boundedUsage};

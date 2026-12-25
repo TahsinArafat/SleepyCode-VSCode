@@ -352,3 +352,28 @@ is never read. skillsmp search is available as a bounded projection helper,
 but the command flow is picker-based and installed SKILL.md bodies are never
 loaded into model context in the preview. No real network install, account,
 installer or live editor was used in this run.
+
+## Local usage log (local source)
+
+The offline Rust suite passed **75 tests** (including bounded
+gateway-usage capture for streaming and JSON replies: malformed, negative,
+fractional or absurd counts drop field-by-field and never fail a reply).
+Node host tests passed **277 tests** (host plus compatibility matrix,
+including new usage-log unit tests for the 90-day/5,000-record contract,
+bridge projection bounds, and send-path recording in private mode only —
+session-only chat writes nothing to any store). The real-worker journeys
+(account 4, attachments 14, file-edits 14, history 7, private-history 7)
+passed. The Chromium panel suite passed **592 checks**. The signed-out host
+probe is unaffected: activation still performs no child start, storage
+write, fetch, watcher or secret read.
+
+The preview now keeps its own bounded local usage log
+(`sleepycoderust.usage`): numeric model/timestamp/token/duration records
+only — no message text, credentials or account identity — pruned to 90 days
+and capped at 5,000 on every write, resettable from the Usage picker, and
+gated by the opt-in `sleepycoderust.trackUsage` setting. Real gateway counts
+are recorded when the provider reports them; otherwise clearly-labelled
+char-length estimates are stored. Stable's `sleepycode.usage` key is never
+read or written. This closes the usage Partial's local-log gap; the command
+remains Partial only because the picker is not the stable settings usage
+page. No real account figures, installer or live editor were used.

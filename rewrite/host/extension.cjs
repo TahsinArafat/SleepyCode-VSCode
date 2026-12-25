@@ -322,6 +322,27 @@ class Controller {
     if(!await space.prepare({create:false})||!current())return;
     const result=await this.archive().clear();if(!current())return;this.notice=result?.cleared?'Local archive cleared.':(require('./archive.cjs').reasonText[result?.reason]||'The archive could not be cleared. No deletion was confirmed.');this.post();
   }
+  trackUsageEnabled(){
+    try{return this.v.workspace.getConfiguration('sleepycoderust').get('trackUsage',true)!==false;}catch{return true;}
+  }
+  recordTurnUsage(job,model,reply,userText){
+    // Preview-local token log (90-day retention, 5000 cap). Real gateway
+    // counts are preferred; char-length estimates are labelled as such.
+    // Numeric/model/duration fields only — never message text or credentials.
+    // Private mode only, like the optional archive: session-only chat writes
+    // nothing to any store, and locked mode never reaches here.
+    if(!job||this._disposed||job.usageRecorded||this.historyMode!=='private')return;
+    try{
+      if(!this.trackUsageEnabled())return;
+      job.usageRecorded=true;
+      const u=job.usage||{},dur=typeof job.startedAt==='number'?Date.now()-job.startedAt:undefined;
+      const hasReal=Number.isSafeInteger(u.input)||Number.isSafeInteger(u.output);
+      const entry=hasReal
+        ?{model,inputTokens:u.input??0,outputTokens:u.output??0,cacheReadTokens:u.cacheRead,cacheWriteTokens:u.cacheWrite,durationMs:dur}
+        :{model,inputTokens:Math.ceil((job.requestChars||String(userText||'').length)/4),outputTokens:Math.ceil(String(reply||'').length/4),durationMs:dur,estimated:true};
+      require('./usage-log.cjs').recordUsage(this.c.globalState,entry);
+    }catch{/* usage tracking must never affect the conversation */}
+  }
   async openUsage(){
     if(this._disposed)return;
     const epoch=this.historyEpoch,initialView=this.view;
@@ -329,7 +350,9 @@ class Controller {
     this.usageRun={epoch,view:initialView};
     try{
       await require('./usage.cjs').showUsage(this.v,this.account(),{signal:this.privacyAbort.signal,
-        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.usageRun?.epoch===epoch});
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.usageRun?.epoch===epoch,
+        localRecords:()=>{try{return require('./usage-log.cjs').loadUsage(this.c.globalState);}catch{return[];}},
+        resetUsage:async()=>{try{await require('./usage-log.cjs').resetUsage(this.c.globalState);}catch{}}});
     }catch(e){
       if(this.isPresentation(epoch))this.error='Usage and limits could not be loaded.';this.post();
     }finally{if(this.usageRun?.epoch===epoch)this.usageRun=null;}
@@ -568,13 +591,16 @@ class Controller {
         fs.clear();
       }
       job.turn=begin.turn;if(this.draft===text)this.draft='';this.setState(begin.state);this.selection=null;this.persist();this.appendArchive('user',text);this.post();
+      job.startedAt=Date.now();job.requestChars=begin.messages.reduce((n,m)=>n+(typeof m?.content==='string'?m.content.length:0),0);
       const b=this.deps.bridge||require('./bridge.cjs');
-      const reply=await b.inference(this.deps.bin||b.executable(this.c.extensionPath),
+      const inferred=await b.inference(this.deps.bin||b.executable(this.c.extensionPath),
           {base_url:API_BASE,api_key:key,model,messages:begin.messages},job.abort.signal,chunk=>{
             if(!current()||job.fileMode)return; // proposal JSON stays in the worker, not the sidebar or provisional history
             const next=(job.partial||'')+chunk;
             if(Buffer.byteLength(next)<=24*1024){job.partial=next;this.progress(job);}
           });
+      const reply=typeof inferred==='string'?inferred:inferred?.text;
+      job.usage=typeof inferred==='object'&&inferred?inferred.usage:undefined;
       if(!current())return;
       const result=await worker.request('finish',{turn:begin.turn,text:reply});if(!current())return;
       // The exact native state is the authority for what was stored. For structured
@@ -599,6 +625,7 @@ class Controller {
         this.proposal={id:crypto.randomUUID(),selection:selected,text:result.replacement};
       }
       this.notify({subtitle:'Reply ready',message:this.named?('Reply finished in '+this.named.name+'.'):'Reply finished.',kind:'info'});
+      this.recordTurnUsage(job,model,reply,text);
     }catch(e){
       if(!current())return;
       this.killCore();

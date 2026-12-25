@@ -41,6 +41,7 @@ struct Full {
     // Reject missing, multiple, or zero alternatives without allocating a vector.
     choices: [FullChoice; 1],
     error: Option<IgnoredAny>,
+    usage: Option<UsageRaw>,
 }
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
@@ -52,7 +53,68 @@ enum Finish {
     #[serde(other)]
     Other,
 }
-fn completed(mut s: String, why: Option<Finish>) -> Outcome {
+/// Optional per-request token counts reported by the gateway. Advisory only:
+/// malformed, negative, fractional or absurd values are dropped field by field
+/// and never fail an otherwise valid reply.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) struct Usage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+}
+impl Usage {
+    fn any(&self) -> bool {
+        self.prompt_tokens.is_some()
+            || self.completion_tokens.is_some()
+            || self.total_tokens.is_some()
+            || self.cached_tokens.is_some()
+    }
+    fn from_raw(raw: UsageRaw) -> Self {
+        Self {
+            prompt_tokens: token_count(raw.prompt_tokens),
+            completion_tokens: token_count(raw.completion_tokens),
+            total_tokens: token_count(raw.total_tokens),
+            cached_tokens: raw
+                .prompt_tokens_details
+                .and_then(|d| token_count(d.cached_tokens)),
+        }
+    }
+}
+#[derive(Deserialize)]
+struct UsageRaw {
+    #[serde(alias = "input_tokens")]
+    prompt_tokens: Option<serde_json::Value>,
+    #[serde(alias = "output_tokens")]
+    completion_tokens: Option<serde_json::Value>,
+    total_tokens: Option<serde_json::Value>,
+    prompt_tokens_details: Option<PromptDetails>,
+}
+#[derive(Deserialize)]
+struct PromptDetails {
+    cached_tokens: Option<serde_json::Value>,
+}
+const MAX_TOKENS: u64 = 1_000_000_000_000;
+fn token_count(value: Option<serde_json::Value>) -> Option<u64> {
+    match value {
+        Some(serde_json::Value::Number(n)) => n.as_u64().filter(|v| *v <= MAX_TOKENS),
+        _ => None,
+    }
+}
+fn usage_of(raw: Option<UsageRaw>) -> Option<Usage> {
+    raw.map(Usage::from_raw).filter(|u| u.any())
+}
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Reply {
+    pub text: String,
+    pub usage: Option<Usage>,
+}
+impl From<&str> for Reply {
+    fn from(text: &str) -> Self {
+        Self {text: text.to_owned(), usage: None}
+    }
+}
+fn completed(mut s: String, why: Option<Finish>, usage: Option<Usage>) -> Outcome {
     if s.len() > REPLY {
         return Err(LARGE);
     }
@@ -70,7 +132,7 @@ fn completed(mut s: String, why: Option<Finish>) -> Outcome {
         }
         s.push_str(TRUNCATED);
     }
-    Ok(s)
+    Ok(Reply { text: s, usage })
 }
 pub(super) fn json<R: Read>(r: R) -> Outcome {
     let mut buf = Vec::new();
@@ -83,6 +145,7 @@ pub(super) fn json<R: Read>(r: R) -> Outcome {
     let Full {
         choices: [choice],
         error,
+        usage,
     } = serde_json::from_slice::<Full>(&buf).map_err(|_| BAD)?;
     if error.is_some() {
         return Err(BAD);
@@ -90,6 +153,7 @@ pub(super) fn json<R: Read>(r: R) -> Outcome {
     completed(
         choice.message.content()?.unwrap_or_default(),
         choice.finish_reason,
+        usage_of(usage),
     )
 }
 
@@ -98,11 +162,13 @@ struct Assembler {
     text: String,
     finish: Option<Finish>,
     events: usize,
+    usage: Option<Usage>,
 }
 #[derive(Deserialize)]
 struct Chunk {
     choices: Vec<Delta>,
     error: Option<IgnoredAny>,
+    usage: Option<UsageRaw>,
 }
 #[derive(Deserialize)]
 struct Delta {
@@ -122,6 +188,9 @@ impl Assembler {
         let chunk = serde_json::from_slice::<Chunk>(b).map_err(|_| BAD)?;
         if chunk.error.is_some() || chunk.choices.len() > 1 {
             return Err(BAD);
+        }
+        if let Some(u) = usage_of(chunk.usage) {
+            self.usage = Some(u);
         }
         // An empty choices array is valid for a final usage-only chunk.
         if let Some(d) = chunk.choices.into_iter().next() {
@@ -146,6 +215,12 @@ impl Assembler {
 #[cfg(test)]
 pub(super) fn stream<R: Read>(r: R) -> Outcome {
     stream_with(r, |_| Ok(()))
+}
+#[cfg(test)]
+pub(super) fn stream_usage(r: &[u8]) -> Option<Usage> {
+    let mut seen = None;
+    let _ = stream_with(r, |_| Ok::<(), &'static str>(())).map(|rep| seen = rep.usage);
+    seen
 }
 pub(super) fn stream_with<R: Read, F: FnMut(&str) -> Result<(), &'static str>>(
     r: R,
@@ -172,7 +247,7 @@ pub(super) fn stream_with<R: Read, F: FnMut(&str) -> Result<(), &'static str>>(
             if state.finish.is_none() || !event.is_empty() {
                 return Err(READ_ERR);
             }
-            return completed(state.text, state.finish);
+            return completed(state.text, state.finish, state.usage);
         }
         if line.last() == Some(&b'\n') {
             line.pop();
@@ -194,7 +269,7 @@ pub(super) fn stream_with<R: Read, F: FnMut(&str) -> Result<(), &'static str>>(
                     on_text(&state.text)?;
                 }
                 if done {
-                    return completed(state.text, state.finish);
+                    return completed(state.text, state.finish, state.usage);
                 }
             }
         } else if let Some(data) = line.strip_prefix(b"data:") {

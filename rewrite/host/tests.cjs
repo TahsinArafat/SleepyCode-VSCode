@@ -243,6 +243,51 @@ test('Controller Usage command is presentation-scoped and single-flight',async()
   assert.equal(h.usageRun,null);
   h.dispose();
 });
+test('finished turns record gateway counts, labelled estimates, or nothing when tracking is off',async()=>{
+  const store=new Map(),writes=[];
+  const worker={dead:false,close(){},request:async(op,fields)=>{
+    if(op==='begin')return{turn:1,state:{entries:[{role:'user',text:fields.text}],omitted:0},messages:[{role:'system',content:'s'},{role:'user',content:fields.text}]};
+    if(op==='finish')return{state:{entries:[{role:'user',text:'u'},{role:'assistant',text:'r'}],omitted:0}};
+    throw Error('unexpected '+op);
+  }};
+  let tracking=true,next='real';
+  const v={env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:'/fictional/project',toString:()=>'file:///fictional/project'}}],
+    getConfiguration:section=>{assert.equal(section,'sleepycoderust');return{get:(k,f)=>k==='trackUsage'?tracking:f};}},
+    window:{state:{focused:true},showInformationMessage:async()=>{}}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/fictional/storage'},extensionPath:'',extensionUri:{fsPath:'/fictional'},globalState:{get:(k,d)=>store.has(k)?store.get(k):d,update:async(k,val)=>{store.set(k,val);writes.push(k);}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,d)=>d},subscriptions:[]};
+  const account={snapshot:()=>({status:'signedIn',model:'fixture/model'}),binding:()=>({}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fixture-token',model:'fixture/model'})};
+  const bridge={Bridge:class{constructor(){return worker;}},
+    inference:async()=> next==='real'?{text:'fixture reply',usage:{input:41,output:9,total:50,cacheRead:3}}:{text:'fixture reply'},
+    executable:()=>'/never'};
+  const h=new Controller(ctx,v,{account,bridge,bin:'/never',notifySpawn:()=>{throw Error('no notify in test');}});
+  h.syncPrivacy=()=>false;h.historyMode='private';h.view={visible:true,webview:{postMessage:async()=>true}};
+  h.worker=worker;h.boot=async()=>worker;
+  const log=()=>{const rows=store.get('sleepycoderust.usage')||[];return rows;};
+
+  await h.send('first fixture message');
+  assert.equal(log().length,1);
+  assert.equal(log()[0].inputTokens,41);assert.equal(log()[0].outputTokens,9);assert.equal(log()[0].cacheReadTokens,3);
+  assert.equal(log()[0].estimated,undefined);assert.ok(log()[0].model==='fixture/model');
+  assert.ok(!JSON.stringify(log()).includes('first fixture')&&!JSON.stringify(log()).includes('fixture reply')&&!JSON.stringify(log()).includes('fixture-token'));
+
+  next='estimate';
+  await h.send('second fixture message with more chars');
+  assert.equal(log().length,2);
+  assert.equal(log()[1].estimated,true);
+  assert.ok(log()[1].inputTokens>0&&log()[1].outputTokens>0);
+
+  tracking=false;
+  await h.send('third fixture message');
+  assert.equal(log().length,2,'tracking off records nothing');
+
+  tracking=true;h.historyMode='sessionOnly';
+  await h.send('session-only fixture message');
+  assert.equal(log().length,2,'session-only chat writes nothing to any store');
+
+  assert.ok(writes.every(k=>k==='sleepycoderust.usage'),'only the preview key is written');
+  assert.ok(!store.has('sleepycode.usage'),'stable key untouched');
+  h.dispose();
+});
 test('project memory injects on send only when enabled and trusted, and never persists into state',async()=>{
   const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-mem-send-')));
   try{

@@ -101,14 +101,50 @@ fn message_and_key_bounds_are_enforced() {
 }
 
 #[test]
+#[test]
 fn handles_streaming_unicode_heartbeats_multiline_and_usage() {
     let s = format!(": heartbeat\r\n\r\ndata: {{\"choices\":\r\ndata: [{{\"delta\":{{\"content\":\"হ্যা\"}}}}]}}\r\n\r\n{}data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"total_tokens\":20}}}}\n\ndata: [DONE]\n\n",event("ঁ 😊"));
-    assert_eq!(wire::stream(s.as_bytes()).unwrap(), "হ্যাঁ 😊");
+    assert_eq!(wire::stream(s.as_bytes()).unwrap().text, "হ্যাঁ 😊");
     let stopped = format!(
         "{}data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n",
         event("yes")
     );
-    assert_eq!(wire::stream(stopped.as_bytes()).unwrap(), "yes");
+    assert_eq!(wire::stream(stopped.as_bytes()).unwrap().text, "yes");
+}
+
+#[test]
+fn usage_chunk_is_captured_bounded_and_never_fails_a_reply() {
+    let s = format!(
+        "{}data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150,\"prompt_tokens_details\":{{\"cached_tokens\":40}}}}}}\n\ndata: [DONE]\n\n",
+        event("hi")
+    );
+    let reply = wire::stream(s.as_bytes()).unwrap();
+    assert_eq!(reply.text, "hi");
+    let u = reply.usage.expect("usage captured");
+    assert_eq!(u.prompt_tokens, Some(120));
+    assert_eq!(u.completion_tokens, Some(30));
+    assert_eq!(u.total_tokens, Some(150));
+    assert_eq!(u.cached_tokens, Some(40));
+    // Aliases, dirty and absurd values drop field-by-field without failing.
+    let s2 = format!(
+        "{}data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"input_tokens\":5,\"output_tokens\":-7,\"total_tokens\":\"many\",\"prompt_tokens_details\":{{\"cached_tokens\":2.5}}}}}}\n\ndata: [DONE]\n\n",
+        event("hi")
+    );
+    let u2 = wire::stream(s2.as_bytes()).unwrap().usage.expect("alias usage");
+    assert_eq!(u2.prompt_tokens, Some(5));
+    assert_eq!(u2.completion_tokens, None);
+    assert_eq!(u2.total_tokens, None);
+    assert_eq!(u2.cached_tokens, None);
+    let s3 = format!(
+        "{}data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":1000000000001}}}}\n\ndata: [DONE]\n\n",
+        event("hi")
+    );
+    assert_eq!(wire::stream(s3.as_bytes()).unwrap().usage, None);
+    // Non-streaming JSON usage rides the same bounded projection.
+    let j = json!({"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3,"total_tokens":12}});
+    let reply = wire::json(serde_json::to_vec(&j).unwrap().as_slice()).unwrap();
+    assert_eq!(reply.usage.unwrap().prompt_tokens, Some(9));
+    assert_eq!(reply.usage.unwrap().total_tokens, Some(12));
 }
 
 #[test]
@@ -130,12 +166,12 @@ fn incomplete_malformed_or_action_only_streams_do_not_report_success() {
 fn bounded_wire_text_lines_event_total_and_event_count() {
     let mut s = event(&"x".repeat(24 * 1024));
     s.push_str("data: [DONE]\n\n");
-    assert_eq!(wire::stream(s.as_bytes()).unwrap().len(), 24 * 1024);
+    assert_eq!(wire::stream(s.as_bytes()).unwrap().text.len(), 24 * 1024);
     assert_eq!(
         wire::stream(event(&"x".repeat(24 * 1024 + 1)).as_bytes()),
         Err(wire::LARGE)
     );
-    assert_eq!(wire::stream(&vec![b'a'; 66 * 1024][..]), Err(wire::LARGE));
+    assert_eq!(wire::stream(&vec![b'a'; 66 * 1024][..]).unwrap_err(), wire::LARGE);
     let endless_data = format!(
         "data: {}\ndata: {}\n\n",
         "a".repeat(36 * 1024),
@@ -156,13 +192,14 @@ fn bounded_wire_text_lines_event_total_and_event_count() {
 fn complete_json_replies_only_return_visible_text_and_explain_truncation() {
     let j = json!({"choices":[{"message":{"content":"hi 😊","reasoning_content":"not part of visible result"},"finish_reason":"stop"}]});
     assert_eq!(
-        wire::json(&serde_json::to_vec(&j).unwrap()[..]).unwrap(),
+        wire::json(&serde_json::to_vec(&j).unwrap()[..]).unwrap().text,
         "hi 😊"
     );
     let j =
         json!({"choices":[{"message":{"content":"opening sentence"},"finish_reason":"length"}]});
     assert!(wire::json(&serde_json::to_vec(&j).unwrap()[..])
         .unwrap()
+        .text
         .contains("token limit"));
     for j in [
         json!({"choices":[]}),
@@ -261,7 +298,7 @@ fn real_loopback_post_confirms_request_shape_and_bounded_stream_decoding() {
     });
     let result = post_chat(mock_request(&url), &input(), Duration::from_secs(3));
     t.join().unwrap();
-    assert_eq!(result.unwrap(), "আমি লিখি।");
+    assert_eq!(result.unwrap().text, "আমি লিখি।");
 }
 #[test]
 fn unauthorized_status_body_is_not_echoed_and_redirect_stops_at_first_call() {
@@ -308,7 +345,7 @@ fn valid_json_fallback_and_echo_suppression_over_loopback() {
         let result = post_chat(mock_request(&url), &input(), Duration::from_secs(3));
         t.join().unwrap();
         if accepted {
-            assert_eq!(result.unwrap(), reply);
+            assert_eq!(result.unwrap().text, reply);
         } else {
             assert!(!result.unwrap_err().contains(reply));
         }
@@ -483,8 +520,8 @@ fn preview_batches_then_caps_frames_and_still_enforces_limits() {
     assert_eq!(chunks.concat(), s);
     let over = format!("{}{}", event(&"x".repeat(24 * 1024)), event("x"));
     assert_eq!(
-        wire::stream_with(over.as_bytes(), |_| Ok(())),
-        Err(wire::LARGE)
+        wire::stream_with(over.as_bytes(), |_| Ok(())).unwrap_err(),
+        wire::LARGE
     );
 }
 

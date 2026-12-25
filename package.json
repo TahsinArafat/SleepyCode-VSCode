@@ -249,6 +249,12 @@
           "default": false,
           "scope": "application",
           "description": "Inject the first 8 KiB of .sleepycode/memory.md as data context on each send, in a trusted local workspace only. Off by default; enabling it sends that file to SleepyAI with every message."
+        },
+        "sleepycoderust.trackUsage": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Record finished requests in this preview's own bounded local usage log (90-day retention, numeric counts only, no message text). Turn the preview's local usage rows off without affecting SleepyAI account figures."
         }
       }
     }
