@@ -1,14 +1,17 @@
 'use strict';
 // Bounded preview skill marketplace, modeled on stable's skills.ts:
-//   - search the skillsmp.com catalog (bounded, numeric-safe projection)
+//   - search the skillsmp.com catalog from the command (bounded, numeric-safe
+//     projection) and install a picked result from its GitHub URL
 //   - install from a GitHub reference into the preview's global skills folder
 //     (<provider>/<skill>, vendor-namespaced) after modal confirmation
 //   - list and uninstall installed preview skills
 // Differences from stable, deliberately:
 //   - preview storage only (globalStorageUri/skills with preview identity in
 //     messages); stable's skill-source side table is not read
-//   - no skills prompt-block injection: installed SKILL.md bodies are not
-//     loaded into model context in the preview
+//   - with the opt-in `sleepycoderust.skillContext` setting, a bounded index
+//     of installed skill names/descriptions (never SKILL.md bodies) is framed
+//     as data by the Rust core on send, mirroring project-memory injection;
+//     bodies themselves are never loaded into model context
 //   - fetches are bounded (tree 25k entries, 200 files, 8 MiB total) with a
 //     15s timeout; every written path is containment-checked before writing
 const fs = require('node:fs/promises');
@@ -22,6 +25,9 @@ const MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 25000;
 const FETCH_TIMEOUT_MS = 15000;
 const MAX_TEXT_BYTES = 1024 * 1024;
+const MAX_SKILL_FILE_BYTES = 256 * 1024;
+const SKILL_INDEX_BYTES = 4 * 1024;
+const MAX_INDEX_SKILLS = 20;
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/;
 
 function slug(value) {
@@ -259,7 +265,7 @@ async function listInstalledSkills(root, deps = {}) {
     for (const fileName of SKILL_FILE_NAMES) {
       try {
         const st = await stat(path.join(dirPath, fileName));
-        if (!st.isFile()) continue;
+        if (!st.isFile() || st.size > MAX_SKILL_FILE_BYTES) continue;
         skillMdPath = SKILLS_DIR_NAME + '/' + folder + '/' + fileName;
         content = (await readFile(path.join(dirPath, fileName))).toString('utf8');
         break;
@@ -277,6 +283,42 @@ async function listInstalledSkills(root, deps = {}) {
     });
   }
   return result.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Bounded skill index for opt-in context injection: names + short
+// descriptions only, never bodies. UTF-8-safe truncation like memory.
+// Returns '' when the setting is off or nothing is installed.
+function skillContextEnabled(v) {
+  try { return v?.workspace?.getConfiguration?.('sleepycoderust')?.get?.('skillContext', false) === true; }
+  catch { return false; }
+}
+
+function buildSkillIndex(installed) {
+  const lines = [];
+  for (const s of (installed || []).slice(0, MAX_INDEX_SKILLS)) {
+    const name = strValue(s?.name, 80);
+    if (!name) continue;
+    const desc = strValue(s?.description, 180);
+    lines.push('- ' + name + (desc ? ': ' + desc : ''));
+  }
+  if (!lines.length) return '';
+  const text = 'Installed preview skills (index only; bodies are not loaded):\n' + lines.join('\n');
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= SKILL_INDEX_BYTES) return text;
+  let end = SKILL_INDEX_BYTES;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString('utf8');
+}
+
+async function skillIndexForContext(v, context, deps = {}) {
+  if (!skillContextEnabled(v)) return '';
+  const root = skillsRoot(context);
+  if (!root) return '';
+  // Trusted-local only, mirroring project memory injection.
+  const {trustedRoot} = require('./memory.cjs');
+  if (!trustedRoot(v)) return '';
+  try { return buildSkillIndex(await listInstalledSkills(root, deps)); }
+  catch { return ''; }
 }
 
 function containedPath(root, ...segments) {
@@ -343,6 +385,67 @@ function marketplaceRows(installed) {
   }));
 }
 
+async function searchAndInstall(v, root, deps, {signal, active}) {
+  const query = await v.window.showInputBox?.({
+    title:'SleepyCode Rust: search skills',
+    prompt:'Search skillsmp.com by keyword',
+    placeHolder:'e.g. code review',
+    ignoreFocusOut:true,
+  });
+  if (!active() || typeof query !== 'string' || !query.trim()) return;
+  let results;
+  try { results = await searchSkills(query, deps); }
+  catch { if (active()) await v.window.showInformationMessage('Skill search could not be completed. Check your connection and try again.'); return; }
+  if (!active()) return;
+  if (!results.skills.length) { await v.window.showInformationMessage('No skills matched that search.'); return; }
+  const {scopedPicker} = require('./threads.cjs');
+  const rows = results.skills.map(s => ({
+    label: s.name,
+    description: [s.author, s.stars ? '★ ' + s.stars : '', s.description].filter(Boolean).join(' · ').slice(0, 240),
+    githubUrl: s.githubUrl,
+    fence: true,
+  }));
+  const pick = await scopedPicker(v, signal, 'showQuickPick', rows, {
+    title:'SleepyCode Rust: skillsmp results',
+    placeHolder:'Pick a skill to install it (asks first)',
+    canPickMany:false, ignoreFocusOut:true, matchOnDetail:true,
+  });
+  if (!pick || !active() || !rows.includes(pick)) return;
+  let resolved;
+  try { resolved = resolveInstallPath(pick.githubUrl, '', ''); }
+  catch { await v.window.showInformationMessage('That search result has no usable GitHub reference.'); return; }
+  const skillName = sanitizeSkillName(resolved.hintedName ?? pick.label ?? 'skill');
+  const installName = skillInstallPath({owner:resolved.owner, repo:resolved.repo, name:skillName});
+  const confirm = await v.window.showWarningMessage(
+    'Install skill "' + installName + '" from ' + resolved.owner + '/' + resolved.repo + '?',
+    {modal:true, detail:'From skillsmp search. It will be installed into the preview skills folder. Only install skills from trusted authors.'},
+    'Install');
+  if (!active() || confirm !== 'Install') return;
+  let folderPath = resolved.folderPath;
+  if (!folderPath) {
+    let repoSkills;
+    try { repoSkills = await listRepositorySkills(resolved.owner, resolved.repo, resolved.branch, deps); }
+    catch { if (active()) await v.window.showInformationMessage('Could not list skills in ' + resolved.owner + '/' + resolved.repo + '.'); return; }
+    if (!active()) return;
+    if (!repoSkills.length) { await v.window.showInformationMessage('No SKILL.md skills found in ' + resolved.owner + '/' + resolved.repo + '.'); return; }
+    const skillChoices = repoSkills.slice(0, 25).map(s => ({label:s.name, description:s.path, folderPath:s.path, fence:true}));
+    const picked = await scopedPicker(v, signal, 'showQuickPick', skillChoices, {
+      title:'Choose a skill in ' + resolved.owner + '/' + resolved.repo,
+      placeHolder:'Preview skills only',
+      canPickMany:false, ignoreFocusOut:true, matchOnDetail:true,
+    });
+    if (!picked || !active() || !skillChoices.includes(picked)) return;
+    folderPath = picked.folderPath;
+  }
+  try {
+    const result = await installFromRepository(root, {owner:resolved.owner, repo:resolved.repo, branch:resolved.branch, folderPath, installName}, deps);
+    if (!active()) return;
+    await v.window.showInformationMessage("Installed '" + skillName + "' from " + resolved.owner + '/' + resolved.repo + ' (' + result.files + ' files).');
+  } catch {
+    if (active()) await v.window.showInformationMessage('Skill could not be installed. No complete install was confirmed.');
+  }
+}
+
 async function showMarketplace(v, context, options = {}) {
   const signal = options.signal;
   const stillCurrent = options.stillCurrent || (() => true);
@@ -357,7 +460,8 @@ async function showMarketplace(v, context, options = {}) {
   const installed = await listInstalledSkills(root, deps);
   if (!active()) return;
   const installRow = {label:'Install a skill from GitHub…', description:'owner/repo or github.com URL · asks before writing', action:'install', fence:true};
-  const rows = [installRow, ...marketplaceRows(installed)];
+  const searchRow = {label:'Search skillsmp.com…', description:'Catalog search · picking a result asks before installing', action:'search', fence:true};
+  const rows = [searchRow, installRow, ...marketplaceRows(installed)];
   const {scopedPicker} = require('./threads.cjs');
   const choice = await scopedPicker(v, signal, 'showQuickPick', rows, {
     title: 'SleepyCode Rust: Marketplace',
@@ -367,6 +471,10 @@ async function showMarketplace(v, context, options = {}) {
     matchOnDetail: true,
   });
   if (!choice || !active() || !rows.includes(choice)) return;
+  if (choice.action === 'search') {
+    await searchAndInstall(v, root, deps, {signal, active});
+    return;
+  }
   if (choice.folder) {
     const skill = installed.find(s => s.folder === choice.folder);
     if (!skill || !active()) return;
@@ -436,5 +544,6 @@ module.exports = {
   slug, sanitizeSkillName, skillKey, skillInstallPath, parseFolderName, skillDisplayName, findSkill, ambiguousMessage,
   parseGithubReference, resolveInstallPath, parseSkillFrontmatter, searchSkills, fetchRepoTree,
   listRepositorySkills, skillsRoot, listInstalledSkills, containedPath, installFromRepository, uninstallSkill,
-  marketplaceRows, showMarketplace,
+  marketplaceRows, showMarketplace, skillContextEnabled, buildSkillIndex, skillIndexForContext, searchAndInstall,
+  MAX_SKILL_FILE_BYTES, SKILL_INDEX_BYTES, MAX_INDEX_SKILLS,
 };

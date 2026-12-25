@@ -255,6 +255,12 @@
           "default": true,
           "scope": "application",
           "description": "Record finished requests in this preview's own bounded local usage log (90-day retention, numeric counts only, no message text). Turn the preview's local usage rows off without affecting SleepyAI account figures."
+        },
+        "sleepycoderust.skillContext": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Inject a bounded index of installed preview skill names and descriptions (never SKILL.md bodies) as data context on each send, in a trusted local workspace only. Off by default; enabling it sends that index to SleepyAI with every message."
         }
       }
     }

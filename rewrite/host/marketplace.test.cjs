@@ -8,7 +8,8 @@ const {
   slug, sanitizeSkillName, skillKey, skillInstallPath, parseFolderName, findSkill,
   parseGithubReference, resolveInstallPath, parseSkillFrontmatter, searchSkills,
   listRepositorySkills, skillsRoot, listInstalledSkills, containedPath,
-  installFromRepository, uninstallSkill, showMarketplace,
+  installFromRepository, uninstallSkill, showMarketplace, buildSkillIndex, skillIndexForContext,
+  SKILL_INDEX_BYTES,
 } = require('./marketplace.cjs');
 
 async function tmpRoot() { return fs.mkdtemp(path.join(os.tmpdir(), 'sleepy-market-')); }
@@ -149,5 +150,60 @@ test('viewer lists installed rows, installs only after confirmation, and uninsta
     await showMarketplace(v, ctx, {});
     assert.equal((await listInstalledSkills(skillsDir)).length, 0);
     assert.match(infos.at(-1), /Removed/);
+  } finally { await fs.rm(root, {recursive:true, force:true}); }
+});
+
+test('skill index contains names and descriptions only, bounded to 4 KiB UTF-8-safe', () => {
+  const idx = buildSkillIndex([
+    {name:'Review', description:'Checks code carefully'},
+    {name:'Plan', description:''},
+    {name:'', description:'skipped'},
+  ]);
+  assert.match(idx, /Review: Checks code carefully/);
+  assert.match(idx, /- Plan($|\n)/);
+  assert.ok(!idx.includes('skipped'));
+  assert.equal(buildSkillIndex([]), '');
+  const big = buildSkillIndex(Array.from({length: 40}, (_, i) => ({name:'skill-' + i, description:'বাংলা '.repeat(30)})));
+  assert.ok(Buffer.byteLength(big, 'utf8') <= SKILL_INDEX_BYTES);
+});
+
+test('skill index for context is opt-in, trusted-local and ephemeral', async () => {
+  const root = await tmpRoot();
+  try {
+    const skillsDir = path.join(root, 'skills');
+    await fs.mkdir(path.join(skillsDir, 'acme--skills', 'review'), {recursive:true});
+    await fs.writeFile(path.join(skillsDir, 'acme--skills', 'review', 'SKILL.md'), '---\nname: Review\ndescription: Checks code\n---\nSECRET BODY\n');
+    const ctx = {globalStorageUri:{fsPath:root}};
+    const mk = (on, trusted = true, remote = false) => ({
+      workspace:{isTrusted:trusted, workspaceFolders:[{uri:{scheme:'file', authority:'', fsPath:'/fixture/ws'}}],
+        getConfiguration: s => { assert.equal(s, 'sleepycoderust'); return {get:(k, f) => k === 'skillContext' ? on : f}; }},
+      env: remote ? {remoteName:'ssh'} : {},
+    });
+    assert.equal(await skillIndexForContext(mk(false), ctx), '', 'off by default injects nothing');
+    const idx = await skillIndexForContext(mk(true), ctx);
+    assert.match(idx, /Review: Checks code/);
+    assert.ok(!idx.includes('SECRET BODY'), 'bodies never enter context');
+    assert.equal(await skillIndexForContext(mk(true, false), ctx), '');
+    assert.equal(await skillIndexForContext(mk(true, true, true), ctx), '');
+  } finally { await fs.rm(root, {recursive:true, force:true}); }
+});
+
+test('marketplace picker offers skillsmp search before install', async () => {
+  const root = await tmpRoot();
+  try {
+    const picks = [];
+    const v = {
+      workspace:{isTrusted:true},
+      env:{},
+      window:{
+        showInformationMessage: async () => {},
+        showQuickPick: async items => { picks.push(items); return undefined; },
+        showInputBox: async () => { assert.fail('dismissed picker must not prompt'); },
+      },
+    };
+    await showMarketplace(v, {globalStorageUri:{fsPath:root}}, {});
+    assert.equal(picks.length, 1);
+    assert.ok(picks[0].some(r => r.action === 'search'), 'search row present');
+    assert.ok(picks[0].some(r => r.action === 'install'), 'install row present');
   } finally { await fs.rm(root, {recursive:true, force:true}); }
 });

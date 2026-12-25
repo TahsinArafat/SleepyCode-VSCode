@@ -458,3 +458,27 @@ text (≤30) search, and saved files refresh their single entry through the
 same guards. The index is dropped on privacy-scope change and dispose. It
 is still Partial: no background indexing, no semantic search, no
 architecture graph, and the index is not exposed to the model as a tool.
+
+## Marketplace search and skill index (local source)
+
+The offline Rust suite passed **76 tests** (including bounded
+`skill_context` framing: orthogonal to memory/selection, ephemeral, rejected
+on non-begin ops). Node host tests passed **292 tests** (host plus
+compatibility matrix, including skill-index bounds, opt-in/trusted gating,
+and send-path injection tests proving bodies never enter context). The
+real-worker journeys passed (account 4, attachments 14, file-edits 14,
+history 7, private-history 7); the `host-native` fixture passed with the
+real release worker. The Chromium panel suite passed **592 checks**. The
+signed-out host probe still sent one **378-byte** state frame with no child
+start, storage write, fetch, watcher or secret read.
+
+The marketplace command now offers a **Search skillsmp.com…** step (bounded
+numeric-safe projection; picking a result installs from its GitHub URL after
+modal confirmation, reusing the existing bounded installer). With the new
+opt-in `sleepycoderust.skillContext` setting (default off), a bounded index
+of installed skill names/descriptions — never SKILL.md bodies, ≤4 KiB,
+UTF-8-safe — is framed as data by the Rust core on send in trusted local
+workspaces, mirroring project-memory injection. Listing reads are now
+size-capped at 256 KiB. The command remains Partial because bodies are still
+never executed or fully prompt-injected. No real network search/install,
+account, installer or live editor was used.

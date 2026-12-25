@@ -128,7 +128,7 @@ test('native notification test is preview-scoped and the setting never reuses th
   const row=commands.find(r=>code(r[0])==='testSystemNotification');
   assert.equal(row[1],'Equivalent action');assert.equal(code(row[2]),'testSystemNotification');
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'skillContext',current+'systemNotifications',current+'trackUsage']);
   const opt=c.configuration.properties[current+'systemNotifications'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,true);assert.equal(opt.scope,'application');
   assert.ok(!Object.hasOwn(c.configuration.properties,'sleepycode.systemNotifications'),'must not reuse the stable setting key');
@@ -165,7 +165,7 @@ test('usage is a partial preview command backed by a bounded numeric account ope
 });
 test('local usage log is preview-scoped, bounded, and never touches stable storage',()=>{
   const settingsKeys=Object.keys(preview.contributes.configuration.properties).sort();
-  assert.deepEqual(settingsKeys,[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
+  assert.deepEqual(settingsKeys,[current+'archiveHistory',current+'memoryContext',current+'skillContext',current+'systemNotifications',current+'trackUsage']);
   const opt=preview.contributes.configuration.properties[current+'trackUsage'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,true);assert.equal(opt.scope,'application');
   const log=fs.readFileSync(path.join(root,'rewrite/host/usage-log.cjs'),'utf8');
@@ -189,7 +189,7 @@ test('project memory is partial, opt-in, and shares the workspace file without i
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'memory');
   assert.match(row[3],/memoryContext/);assert.match(row[3],/never persisted into transcript state/);
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'skillContext',current+'systemNotifications',current+'trackUsage']);
   const opt=c.configuration.properties[current+'memoryContext'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
@@ -307,7 +307,7 @@ test('marketplace is a bounded preview installer with confirmation and containme
   assert.ok(ids.has(current+'marketplace'),'contributed: marketplace');
   const row=commands.find(r=>code(r[0])==='marketplace');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'marketplace');
-  assert.match(row[3],/modal confirmation/);assert.match(row[3],/never loaded into model context/);
+  assert.match(row[3],/modal confirmation/);assert.match(row[3],/skillContext/);assert.match(row[3],/never loaded into model context/);
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
   const m=fs.readFileSync(path.join(root,'rewrite/host/marketplace.cjs'),'utf8');
   assert.ok(h.includes('sleepycoderust.marketplace'),'registered: marketplace');
@@ -318,13 +318,22 @@ test('marketplace is a bounded preview installer with confirmation and containme
   assert.ok(m.includes('Uninstall skill'),'modal uninstall confirmation');
   assert.ok(!m.includes('sleepycode.skillSources'),'must not reuse the stable source table');
   assert.ok(!m.includes('skillsPromptBlock'),'must not inject skill bodies into prompts');
+  assert.ok(m.includes('searchAndInstall'),'skillsmp search wired into the command');
+  assert.ok(m.includes('buildSkillIndex')&&m.includes('SKILL_INDEX_BYTES'),'bounded skill index');
+  assert.ok(m.includes('MAX_SKILL_FILE_BYTES'),'size-capped listing reads');
+  assert.ok(h.includes('skill_context'),'send passes skill_context');
+  const rs=fs.readFileSync(path.join(root,'rewrite/core/src/session.rs'),'utf8');
+  assert.ok(rs.includes('skill_context'),'rust skill field');
+  assert.ok(rs.includes('SKILL_BYTES'),'rust skill bound');
+  const opt=preview.contributes.configuration.properties[current+'skillContext'];
+  assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/marketplace.cjs'"),'packaged: marketplace.cjs');
 });
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;
-  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'systemNotifications',current+'trackUsage']);
+  assert.deepEqual(Object.keys(c.configuration.properties).sort(),[current+'archiveHistory',current+'memoryContext',current+'skillContext',current+'systemNotifications',current+'trackUsage']);
   const opt=c.configuration.properties[current+'archiveHistory'];
   assert.equal(opt.type,'boolean');assert.equal(opt.default,false);assert.equal(opt.scope,'application');
   for(const {command} of c.commands)assert.ok(command.startsWith(current));

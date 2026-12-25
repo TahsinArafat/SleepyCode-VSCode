@@ -344,6 +344,41 @@ test('finished turns capture a per-turn checkpoint in private mode only, never s
     h.dispose();
   }finally{await rm(d,{recursive:true,force:true});}
 });
+test('skill index injects on send only when opted in, and never persists into state',async()=>{
+  const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-skill-send-')));
+  try{
+    const {mkdir}=require('node:fs/promises');
+    const skillsDir=path.join(d,'storage','skills','acme--skills','review');
+    await mkdir(skillsDir,{recursive:true});
+    await writeFile(path.join(skillsDir,'SKILL.md'),'---\nname: Review\ndescription: Checks code\n---\nSECRET BODY TEXT\n');
+    const begins=[];
+    const worker={dead:false,close(){},request:async(op,fields)=>{
+      if(op==='begin'){begins.push(fields);return{turn:1,state:{entries:[{role:'user',text:fields.text}],omitted:0},messages:[{role:'system',content:'s'},{role:'user',content:fields.text}]};}
+      if(op==='finish')return{state:{entries:[{role:'user',text:'u'},{role:'assistant',text:'ok'}],omitted:0}};
+      throw Error('unexpected '+op);
+    }};
+    let skillOn=false;
+    const fakeV={
+      env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:d,toString:()=>'file://'+d}}],
+        getConfiguration:section=>{assert.equal(section,'sleepycoderust');return{get:(k,f)=>k==='skillContext'?skillOn:f};}},
+      window:{state:{focused:false},showInformationMessage:async()=>{},showWarningMessage:async()=>undefined},
+    };
+    const ctx={storageUri:{scheme:'file',fsPath:path.join(d,'storage')},globalStorageUri:{scheme:'file',fsPath:path.join(d,'storage')},extensionPath:'',extensionUri:{fsPath:d},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+    const account={snapshot:()=>({status:'signedIn',model:'fixture/model'}),binding:()=>({}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fixture-token',model:'fixture/model'})};
+    const bridge={Bridge:class{constructor(){return worker;}},inference:async()=>'fixture reply',account:async()=>{throw Error('unexpected');},executable:()=>'/never'};
+    const h=new Controller(ctx,fakeV,{account,bridge:bridge,bin:'/never'});
+    h.syncPrivacy=()=>false;h.historyMode='sessionOnly';h.view={visible:true,webview:{postMessage:async()=>true}};
+    h.worker=worker;h.boot=async()=>worker;
+    await h.send('hello fixture');
+    assert.equal(begins[0].skill_context,undefined,'disabled setting injects nothing');
+    skillOn=true;
+    await h.send('second fixture');
+    assert.match(begins[1].skill_context,/Review: Checks code/);
+    assert.ok(!begins[1].skill_context.includes('SECRET BODY'),'bodies never injected');
+    assert.ok(!JSON.stringify(h.base).includes('Review: Checks code'),'index is ephemeral, not transcript state');
+    h.dispose();
+  }finally{await rm(d,{recursive:true,force:true});}
+});
 test('project memory injects on send only when enabled and trusted, and never persists into state',async()=>{
   const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-mem-send-')));
   try{

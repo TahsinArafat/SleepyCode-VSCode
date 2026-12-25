@@ -636,6 +636,12 @@ class Controller {
           }
         }
       }catch{/* memory is best-effort context, never a send blocker */}
+      // Opt-in installed-skill index (names/descriptions only, never bodies):
+      // built fresh on this send and framed as data by the native core.
+      try{
+        const index=await require('./marketplace.cjs').skillIndexForContext(this.v,this.c,this.deps.marketplace||{});
+        if(index)beginPayload.skill_context=index;
+      }catch{/* skill index is best-effort context, never a send blocker */}
       const begin=await worker.request('begin',beginPayload);if(!current())return;
       if(ref){
         // Entitlement lookup happens asynchronously and may take seconds. Revalidate
