@@ -82,6 +82,10 @@
         "title": "SleepyCode Rust: Stop Request"
       },
       {
+        "command": "sleepycoderust.newConversation",
+        "title": "SleepyCode Rust: New Conversation"
+      },
+      {
         "command": "sleepycoderust.attachSelection",
         "title": "SleepyCode Rust: Attach Selected Code"
       },
@@ -131,6 +135,36 @@
         "command": "sleepycoderust.chat.stop",
         "key": "ctrl+alt+period",
         "mac": "cmd+alt+period",
+        "when": "view == sleepycoderust.chat"
+      },
+      {
+        "command": "sleepycoderust.chat.stop",
+        "key": "ctrl+.",
+        "mac": "cmd+.",
+        "when": "view == sleepycoderust.chat"
+      },
+      {
+        "command": "sleepycoderust.chat.clearComposer",
+        "key": "ctrl+k",
+        "mac": "cmd+k",
+        "when": "view == sleepycoderust.chat && !suggestWidgetVisible"
+      },
+      {
+        "command": "sleepycoderust.chat.newLine",
+        "key": "ctrl+shift+enter",
+        "mac": "cmd+shift+enter",
+        "when": "view == sleepycoderust.chat"
+      },
+      {
+        "command": "sleepycoderust.chat.copyLast",
+        "key": "ctrl+shift+c",
+        "mac": "cmd+shift+c",
+        "when": "view == sleepycoderust.chat"
+      },
+      {
+        "command": "sleepycoderust.chat.shortcuts",
+        "key": "ctrl+/",
+        "mac": "cmd+/",
         "when": "view == sleepycoderust.chat"
       }
     ],

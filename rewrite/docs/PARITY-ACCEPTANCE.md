@@ -2,6 +2,22 @@
 
 **Baseline:** `sleepycode-agent` 0.11.1, source revision `80f2563`. This is a reading of the tracked source and its public manifest, not a claim that every old feature works or that the new preview has full parity. The user observed a frozen editor, occasional crashes and a 10–20 GB macOS memory spike. That is the report to fix, not a measurement from this audit.
 
+## Keyboard and command parity (local source)
+
+The preview contributes the same six keyboard shortcut rows as stable under
+`view == sleepycoderust.chat` — secondary Stop, Clear Composer (with
+`!suggestWidgetVisible`), Insert New Line, Copy Last Reply, and shortcut help —
+plus a dedicated `sleepycoderust.newConversation` command that asks for a name
+and creates a new named thread beside the prior conversation without clearing
+it. Clear Composer empties only the unsent draft text and staged attachments
+(editor selection, reviewed files); it never clears the conversation. Copy Last
+Reply copies only the current visible completed reply on the user gesture, and
+shortcut help opens a local dialog rather than the stable settings page. These
+are source and mocked-editor checks; a live VS Code keyboard test, IME
+composition, suggestion popups, both extensions enabled together and the active
+editor case still need [real-editor verification](REAL-EDITOR-GATES.md). See the
+[compatibility matrix](LEGACY-COMPATIBILITY.md).
+
 ## 0.17: the replacement decision
 
 | Area | Implemented here | Still needs evidence or is not part of this candidate |

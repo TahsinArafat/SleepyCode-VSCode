@@ -74,6 +74,11 @@ async function choose(v,book,active,actions){
     return;
   }
 }
+async function newThreadName(v,signal){
+  const name=await scopedPicker(v,signal,'showInputBox',{title:'New local thread',prompt:'Give this thread a name. Completed messages will be saved on this extension host, only in this workspace.',value:'',ignoreFocusOut:true,validateInput:s=>validName(s)?undefined:reason.invalid_name});
+  if(!validName(name))return;
+  return name.trim();
+}
 async function browse(v,book,thread,preview,{signal,stillCurrent:current=()=>true}={}){
   let cursors=[undefined];
   for(;;){
@@ -119,4 +124,4 @@ async function viewMessage(v,text,{stillCurrent=()=>true,signal}={}){
     return stop;
   }catch(e){stop();throw e instanceof ThreadError?e:new ThreadError('storage');}
 }
-module.exports={scopedPicker,ThreadBook,ThreadError,metaOk,validName,choose,browse,viewMessage};
+module.exports={scopedPicker,ThreadBook,ThreadError,metaOk,validName,choose,newThreadName,browse,viewMessage};

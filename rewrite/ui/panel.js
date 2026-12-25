@@ -418,6 +418,12 @@
     const data=e.data;
     if(data?.type==='state') onState(data);
     else if(data?.type==='captureDraft') captureDraft(data);
+    else if(data?.type==='shortcut' && ready && currentPresentation(data)){
+      if(data.action==='shortcuts')showShortcuts();
+      else if(chatOpen()&&data.action==='clearComposer')clearComposer();
+      else if(chatOpen()&&data.action==='newLine')insertNewline();
+      else if(chatOpen()&&data.action==='copyLast')copyLastReply();
+    }
     else if(data?.type==='partial' && chatOpen() && currentPresentation(data) && busy && streamId && data.streamId===streamId && typeof data.partial==='string') stream(data.partial);
   });
   $('composer').addEventListener('submit',event=>{
@@ -450,6 +456,58 @@
     prompt=next;old.replaceWith(next);bindComposer(next);
   }
   bindComposer(prompt);
+  // View-scoped keyboard chords are forwarded by the host into these actions.
+  // Clear Composer never touches the conversation, only the unsent composer and
+  // its staged attachments; the host clears the attachment state after this.
+  function clearComposer() {
+    prompt.value='';
+    prompt.focus();
+    edited(); flushDraft(true);
+    tellThread('clearComposer');
+  }
+  function insertNewline() {
+    prompt.focus();
+    const start=typeof prompt.selectionStart==='number'?prompt.selectionStart:prompt.value.length;
+    const end=typeof prompt.selectionEnd==='number'?prompt.selectionEnd:start;
+    if(prompt.value.length-(end-start)+1>LIMIT.input)return;
+    prompt.setRangeText('\n',start,end,'end');
+    prompt.scrollTop=prompt.scrollHeight;
+    edited();
+  }
+  function copyLastReply() {
+    const last=records.slice().reverse().find(r=>r.role==='assistant'&&r.text);
+    if(!last)return;
+    const fallback=()=>{
+      let ok=false;
+      const area=document.createElement('textarea');
+      area.value=last.text;area.setAttribute('readonly','');area.style.position='fixed';area.style.opacity='0';
+      document.body.appendChild(area);area.select();
+      try{ok=document.execCommand('copy');}catch{}
+      area.remove();
+      status(ok?'Copied the last visible reply.':'Could not copy the last reply.');
+    };
+    if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function')
+      navigator.clipboard.writeText(last.text).then(()=>status('Copied the last visible reply.'),fallback);
+    else fallback();
+  }
+  const shortcutsDialog=$('shortcutsDialog'), shortcutsClose=$('shortcutsClose');
+  let shortcutsReturn=null;
+  function showShortcuts() {
+    if(!shortcutsDialog||shortcutsDialog.open)return;
+    shortcutsReturn=document.activeElement;
+    if(typeof shortcutsDialog.showModal==='function')shortcutsDialog.showModal();else shortcutsDialog.setAttribute('open','');
+    shortcutsClose?.focus();
+  }
+  function closeShortcuts() {
+    if(!shortcutsDialog||!shortcutsDialog.open)return;
+    if(typeof shortcutsDialog.close==='function')shortcutsDialog.close();else shortcutsDialog.removeAttribute('open');
+  }
+  shortcutsClose?.addEventListener('click',closeShortcuts);
+  shortcutsDialog?.addEventListener('close',()=>{
+    const prior=shortcutsReturn;shortcutsReturn=null;
+    if(prior&&document.contains(prior)&&typeof prior.focus==='function')prior.focus();
+  });
+  shortcutsDialog?.addEventListener('click',e=>{if(e.target===shortcutsDialog)closeShortcuts();});
   $('cancel').addEventListener('click',()=>{if(busy){$('cancel').disabled=true;tellThread('cancel');}});
   $('signIn').addEventListener('click',()=>{if(ready&&auth.status==='signedOut')tell('signIn');});
   $('cancelSignIn').addEventListener('click',()=>{if(auth.status==='signingIn')tell('cancelSignIn');});

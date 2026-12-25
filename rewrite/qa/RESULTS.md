@@ -123,3 +123,22 @@ starts empty even for the same person, and why a legacy token-only sign-in
 offers temporary chat. No 0.17 VSIX was installed, built or published. A real
 editor/device sign-in, keychain timing, actual Undo, the reported memory spike
 and target-by-target operating-system tests remain [release gates](../docs/REAL-EDITOR-GATES.md).
+
+## Keyboard and command parity (local source)
+
+The offline Rust suite passed **71 tests**. Node host and compatibility checks
+passed **193 tests**, and the real-worker journeys (account, attachments, file
+edits, history, private history) passed **46 tests**. The Chromium panel suite
+passed **592 checks** across the three appearances/widths. The signed-out host
+probe still sent one **378-byte** state frame with no child start, storage
+write, fetch, watcher or secret read; its shell HTML measured **9,200 bytes**
+after adding the shortcut-help dialog.
+
+The preview now contributes the six stable shortcut rows under
+`view == sleepycoderust.chat` with the same keys and conditions, and a dedicated
+`sleepycoderust.newConversation` command asks for a name and creates a named
+thread beside the prior one without clearing it. Clear Composer empties only the
+unsent text and staged attachments; Copy Last Reply copies only the current
+visible completed reply; shortcut help opens a local dialog. These are mocked
+editor/keyboard checks — no live VS Code keyboard test, installer or published
+package was made in this run.

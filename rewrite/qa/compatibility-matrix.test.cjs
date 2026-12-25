@@ -69,15 +69,31 @@ test('new command targets exist, current gaps have no unreviewed successor and u
   assert.match(clear[3],/do \*\*not\*\* map to Rust/);
   for(const k of ['settings','settingsWindow'])assert.equal(commands.find(r=>code(r[0])===k)[1],'Partial');
 });
-test('the only implemented binding is view-scoped Stop; secondary Stop is a manual remap, not a default',()=>{
-  const stop=legacy.bindings[0];
+test('every stable shortcut has an equivalent view-scoped Rust binding and per-action semantics',()=>{
   for(const [action,,,when] of legacy.bindings){
     assert.equal(when,'view == sleepycode.chat'+(action==='chat.clearComposer'?' && !suggestWidgetVisible':''));
   }
-  assert.deepEqual(preview.contributes.keybindings,[{command:current+stop[0],key:stop[1],mac:stop[2],when:'view == sleepycoderust.chat'}]);
-  assert.match(shortcuts[0][3],/Equivalent/);assert.match(shortcuts[1][3],/Not bound by default/);
-  for(const r of shortcuts.slice(2))assert.match(r[3],/^Not bound\./);
-  assert.match(shortcuts[2][3],/Never map to Clear Conversation/);
+  const expected=legacy.bindings.map(([action,key,mac,when])=>({
+    command:current+action,key,mac,when:when.replace('sleepycode.chat','sleepycoderust.chat'),
+  }));
+  assert.deepEqual(preview.contributes.keybindings,expected);
+  assert.equal(shortcuts.length,legacy.bindings.length);
+  for(const row of shortcuts){
+    assert.match(row[3],/^Equivalent:/,'documented behavior: '+row[0]);
+    assert.ok(row[3].includes(current+code(row[0])),'names the preview command: '+row[0]);
+  }
+  assert.match(shortcuts[2][3],/staged attachments/);assert.match(shortcuts[2][3],/never clears the conversation/);
+  assert.match(shortcuts[4][3],/visible completed reply/);
+  assert.match(shortcuts[5][3],/shortcut-help dialog/);
+});
+test('a dedicated nondestructive New Conversation command is contributed beside stable clear',()=>{
+  const rows=preview.contributes.commands.filter(r=>r.command===current+'newConversation');
+  assert.equal(rows.length,1);
+  assert.match(rows[0].title,/New Conversation$/);
+  assert.ok(!legacy.commands.includes('newConversation'),'new command is not an alias of a stable command');
+  const clear=commands.find(r=>code(r[0])==='clear');
+  assert.deepEqual(clear.slice(1,3),['Different: never alias','\x60threads\x60']);
+  assert.match(clear[3],/do \*\*not\*\* map to Rust/);
 });
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');

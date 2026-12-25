@@ -1,5 +1,5 @@
 'use strict';
-const test=require('node:test'),assert=require('node:assert/strict'), { mkdtemp,rm,writeFile,readFile,stat,symlink,readdir }=require('node:fs/promises');
+const test=require('node:test'),assert=require('node:assert/strict'), { mkdtemp,rm,writeFile,readFile,stat,symlink,readdir,realpath }=require('node:fs/promises');
 const os=require('node:os'),path=require('node:path');
 const { Store,validated,empty }=require('./store.cjs');
 const Module=require('node:module');const original=Module._load;Module._load=function(id,...rest){if(id==='vscode')return {};return original.call(this,id,...rest);};
@@ -43,4 +43,63 @@ test('selected editing needs same revision, current proposal ID, explicit approv
   f.choose(()=> 'Apply edit');await h.apply('example');assert.equal(f.applied(),0);proposal();
   f.choose(()=>{f.doc.version++;return 'Apply edit';});await h.apply('example');assert.equal(f.applied(),0);
   proposal();f.choose(()=> 'Apply edit');await h.apply('example');assert.equal(f.applied(),1);assert.equal(h.previewTexts.size,0);h.dispose();
+});
+test('view-scoped shortcut chords forward only known actions to a visible chat view',async()=>{
+  const writes=[],view={visible:true,webview:{postMessage:async m=>{writes.push(m);return true;}}};
+  const h=new Controller({secrets:{get:async()=>{throw Error('unexpected');}},globalState:{get:()=>''}},{},{});
+  h.view=view;
+  h.shortcut('stop');h.shortcut('bogus');h.shortcut('');h.shortcut(null);
+  h.view.visible=false;for(const a of ['clearComposer','newLine','copyLast','shortcuts'])h.shortcut(a);
+  assert.equal(writes.length,0);
+  h.view.visible=true;
+  for(const action of ['clearComposer','newLine','copyLast','shortcuts']){
+    h.shortcut(action);
+    assert.deepEqual(writes.at(-1),{type:'shortcut',action,historyViewId:h.historyViewId,historyEpoch:h.historyEpoch});
+  }
+  assert.equal(writes.length,4);
+  h.dispose();h.shortcut('copyLast');assert.equal(writes.length,4);
+});
+test('Clear Composer empties the unsent draft, selection and reviewed files without touching the transcript',async()=>{
+  const writes=[],view={visible:true,webview:{postMessage:async m=>{writes.push(m);return true;}}};
+  const h=new Controller({secrets:{get:async()=>{throw Error('unexpected');}},globalState:{get:()=>''}},{},{});
+  h.syncPrivacy=()=>false;h.historyMode='private';h.view=view;
+  h.draft='unsent text';h.selection={label:'tiny.js · 6 bytes'};
+  let cleared=0;h.fileRefs={invalidate(){},summary:()=>null,clear(){cleared++;}};
+  h.base={entries:[{role:'user',text:'transcript stays'}],omitted:0,busy:false};
+  h.clearComposer();
+  assert.equal(h.draft,'');assert.equal(h.selection,null);assert.equal(cleared,1);assert.equal(h.notice,'Composer cleared.');
+  assert.equal(h.base.entries[0].text,'transcript stays');
+  const state=writes.at(-1);
+  assert.equal(state.type,'state');assert.equal(state.draftCleared,undefined);assert.equal(state.draft,'');
+  assert.equal(state.draftContext,'');assert.equal(state.fileContext,null);assert.equal(state.entries[0].text,'transcript stays');
+  h.dispose();
+});
+test('New Conversation prompts for a name and creates a named thread beside the prior one, never Clear',async()=>{
+  const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepycode-shortcut-')));
+  try{
+    const scopeId='0f8fad5b-d9cb-469f-a165-70867728950e',binding={},ops=[],writes=[],updates=[];
+    let asked=null,given='Fixture thread';
+    const book={async call(op,fields){ops.push(op);if(op==='create')return{ok:true,thread:{id:41,name:fields.name,revision:0,count:0},state:{entries:[],omitted:0}};throw Error('unexpected '+op);},dispose(){}};
+    const account={ready:async()=>{},historyScope:()=>scopeId,binding:()=>binding,snapshot:()=>({status:'signedIn',model:'fixture-model',method:'account'}),credentials:async()=>{throw Error('unexpected');},dispose(){}};
+    const view={visible:true,webview:{postMessage:async m=>{writes.push(m);return true;}}};
+    const ctx={storageUri:{scheme:'file',fsPath:d},workspaceState:{get:()=>0,update:async(k,v)=>{updates.push([k,v]);}},secrets:{get:async()=>{throw Error('unexpected');}}};
+    const v={env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',toString:()=>'file:///fictional/project'}}]},window:{showInputBox:async opts=>{asked=opts;return given;},showWarningMessage:async()=>undefined}};
+    const h=new Controller(ctx,v,{account,threadBookFactory:()=>book});
+    h.view=view;h.checkDraft=async()=>false;
+
+    given=undefined;await h.newConversation();
+    assert.equal(asked.title,'New local thread');assert.deepEqual(ops,[]);assert.equal(h.named,undefined);
+
+    given='Fixture thread';await h.newConversation();
+    assert.deepEqual(ops,['create']);assert.equal(h.named.id,41);assert.equal(h.named.name,'Fixture thread');
+    assert.equal(updates.at(-1)[0],'sleepycoderust.private.activeThread.v1.'+scopeId);assert.equal(updates.at(-1)[1],41);
+    const state=writes.at(-1);
+    assert.equal(state.type,'state');assert.equal(state.threadId,41);assert.equal(state.threadName,'Fixture thread');
+    assert.equal(state.draftCleared,true);
+    h.dispose();
+
+    const denied=new Controller(ctx,{env:{},workspace:{isTrusted:false},window:{showInputBox:async()=>{throw Error('must not prompt');}}},{account:{...account,snapshot:()=>({status:'signedOut'}),credentials:async()=>{throw Error('unexpected');}}});
+    denied.view=view;await denied.newConversation();
+    assert.match(denied.notice,/Sign in to SleepyAI/);denied.dispose();
+  }finally{await rm(d,{recursive:true,force:true});}
 });

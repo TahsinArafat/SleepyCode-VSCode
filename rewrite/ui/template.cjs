@@ -97,6 +97,21 @@ function render({scriptUri, styleUri, cspSource, nonce}) {
     </div>
   </footer>
 </div>
+<dialog id="shortcutsDialog" class="shortcuts-dialog" aria-labelledby="shortcutsTitle">
+  <h2 id="shortcutsTitle">Keyboard shortcuts</h2>
+  <p class="shortcuts-note">Chords work while this chat view has focus.</p>
+  <dl class="shortcuts-list">
+    <div><dt><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>.</kbd> · <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>.</kbd></dt><dd>Stop the current request</dd></div>
+    <div><dt><kbd>Ctrl</kbd>+<kbd>.</kbd> · <kbd>Cmd</kbd>+<kbd>.</kbd></dt><dd>Stop the current request</dd></div>
+    <div><dt><kbd>Ctrl</kbd>+<kbd>K</kbd> · <kbd>Cmd</kbd>+<kbd>K</kbd></dt><dd>Clear the composer text and staged attachments; the conversation is kept</dd></div>
+    <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> · <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Insert a new line in the composer</dd></div>
+    <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> · <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></dt><dd>Copy the last visible reply</dd></div>
+    <div><dt><kbd>Ctrl</kbd>+<kbd>/</kbd> · <kbd>Cmd</kbd>+<kbd>/</kbd></dt><dd>Show this shortcut help</dd></div>
+    <div><dt><kbd>Enter</kbd></dt><dd>Send the message</dd></div>
+    <div><dt><kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Insert a new line in the composer</dd></div>
+  </dl>
+  <button id="shortcutsClose" class="secondary" type="button">Close</button>
+</dialog>
 <div id="announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <script nonce="` + esc(nonce) + `" src="` + esc(scriptUri) + `"></script>
 </body></html>`;

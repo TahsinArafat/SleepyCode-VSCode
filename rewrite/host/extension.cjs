@@ -130,6 +130,33 @@ class Controller {
     }catch(e){if(this.isPresentation(epoch)){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'Could not open the conversation chooser.';this.post();}}
     finally{if(this.isPresentation(epoch))this.choosing=false;}
   }
+  async newConversation(){
+    if(this._disposed||this.job||this.choosing||this.clearing||this.applying||this.attaching||this.historyRun)return;
+    if(!this.accountInstance)await this.account().ready();this.syncPrivacy();const epoch=this.historyEpoch;
+    await this.load();if(!this.isPresentation(epoch)||this.job)return;
+    if(this.historyMode!=='private'||!this.space){this.notice='Sign in to SleepyAI in a trusted local workspace to save named conversations.';this.post();return;}
+    this.choosing=true;
+    try{
+      const threads=require('./threads.cjs'),name=await threads.newThreadName(this.v,this.privacyAbort.signal);
+      if(!this.isPresentation(epoch)||name===undefined)return;
+      if(this.job){this.notice='Finish or stop the current response before starting a new conversation.';this.post();return;}
+      await this.switchThread(-1,name);
+    }catch(e){if(this.isPresentation(epoch)){this.error=e instanceof require('./threads.cjs').ThreadError?e.message:'Could not start a new conversation.';this.post();}}
+    finally{if(this.isPresentation(epoch))this.choosing=false;}
+  }
+  // The webview owns the composer and visible transcript; route view-scoped
+  // chords through the host so VS Code hands them over instead of swallowing them.
+  shortcut(action){
+    if(this._disposed||!['clearComposer','newLine','copyLast','shortcuts'].includes(action))return;
+    const view=this.view;if(!view||view.visible===false)return;
+    Promise.resolve(view.webview.postMessage({type:'shortcut',action,historyViewId:this.historyViewId,historyEpoch:this.historyEpoch})).catch(()=>{});
+  }
+  clearComposer(){
+    if(this._disposed||this.historyMode==='locked')return;
+    this.draft='';this.selection=null;this.fileRefs?.clear();
+    this.error='';this.notice='Composer cleared.';
+    this.post({draft:''});
+  }
   historyScope(){return this.historyMode==='private'&&this.space?this.workspaceKey():null;}
   workspaceKey(){
     const v=this.v,storage=this.c.storageUri;
@@ -514,7 +541,7 @@ class Controller {
       const p=this.draftCheck;if(!p||p.view!==view||p.nonce!==m.nonce||p.id!==m.threadId)return;
       if(m.hasUnsent===true){p.finish(true);return;}
       if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT){this.draft=m.text;p.finish(false);}
-    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId,m.fileId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachFiles:()=>this.refs().choose(),prepareFileEdits:()=>this.refs().choose('proposeEdits'),reviewFileEdits:m=>this.filePlans?.review(m.id),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id)};
+    },draft:m=>{if(typeof m.text==='string'&&m.text.length<=LIMIT&&Buffer.byteLength(m.text)<=LIMIT)this.draft=m.text;},send:m=>this.send(m.text,m.threadId===undefined?0:m.threadId,m.fileId),cancel:()=>this.cancel(),clear:()=>this.clear(),signIn:()=>this.accountAction('signIn'),cancelSignIn:()=>this.accountAction('cancelSignIn'),reopenSignIn:()=>this.accountAction('reopenSignIn'),selectModel:()=>this.accountAction('selectModel'),account:()=>this.accountAction('account'),attachFiles:()=>this.refs().choose(),prepareFileEdits:()=>this.refs().choose('proposeEdits'),reviewFileEdits:m=>this.filePlans?.review(m.id),attachSelection:()=>this.attach(),apply:m=>this.apply(m.id),clearComposer:()=>this.clearComposer()};
     this.viewsCleanup.push(view.webview.onDidReceiveMessage(m=>{
       if(this.view!==view||!m||!Object.hasOwn(handlers,m.type))return;
       if(this.syncPrivacy()){this.post();if(this.historyMode==='private'){const fresh=this.historyEpoch;this.load().then(()=>{if(this.isPresentation(fresh))this.post();}).catch(()=>{});}}
@@ -543,7 +570,8 @@ function activate(c) {
   for(const id of ['sleepycoderust.settings','sleepycoderust.settingsWindow'])reg(id,()=>h.accountAction('account'));
   for(const action of ['signIn','signOut','selectModel'])reg('sleepycoderust.'+action,()=>h.accountAction(action));
   reg('sleepycoderust.threads',()=>h.chooseThread());reg('sleepycoderust.threadHistory',()=>h.historyAction('choose'));reg('sleepycoderust.openHistory',()=>h.showArchive());reg('sleepycoderust.clearArchive',()=>h.clearArchive());
-  reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());reg('sleepycoderust.attachFiles',()=>h.refs().choose());
+  reg('sleepycoderust.clear',()=>h.clear());reg('sleepycoderust.newConversation',()=>h.newConversation());reg('sleepycoderust.chat.stop',()=>h.cancel());reg('sleepycoderust.attachSelection',()=>h.attach());reg('sleepycoderust.attachFiles',()=>h.refs().choose());
+  for(const action of ['clearComposer','newLine','copyLast','shortcuts'])reg('sleepycoderust.chat.'+action,()=>h.shortcut(action));
   reg('sleepycoderust.prepareFileEdits',()=>h.refs().choose('proposeEdits'));
   reg('sleepycoderust.reviewFileEdits',()=>{const p=h.filePlans?.summary();if(p)return h.filePlans.review(p.id);});
   reg('sleepycoderust.previewLegacyHistory',()=>require('../legacy-import/bridge.cjs').previewLegacy(vscode));

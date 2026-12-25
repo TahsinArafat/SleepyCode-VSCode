@@ -95,3 +95,15 @@ textarea:focus-visible{outline:0}textarea::placeholder{color:var(--vscode-input-
 @media(max-height:380px){#welcome{margin-top:3px}.masthead{padding-block:3px}.thread-tools,.session-tools{padding-block:2px}.auth-content{margin-block:6px 12px}textarea{min-height:28px;max-height:55px}.dock{padding-block:2px}}
 .vscode-high-contrast button,.vscode-high-contrast-light button{border-color:var(--vscode-contrastBorder,currentColor)}
 @media(forced-colors:active){button,.brand-mark,#composer,.message-body pre{border:1px solid ButtonText}.byline:before,.waiting span{background:CanvasText}}
+.shortcuts-dialog{width:min(92vw,32rem);max-height:min(80vh,32rem);overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);padding:14px 16px;margin:auto;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.shortcuts-dialog::backdrop{background:rgba(0,0,0,.55)}
+.shortcuts-dialog h2{font-size:16px;letter-spacing:-.02em}
+.shortcuts-note{margin:6px 0 0;color:var(--dim);font-size:.92em}
+.shortcuts-list{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:10px 0 12px;padding:0}
+.shortcuts-list>div{display:contents}
+.shortcuts-list dt{margin:0;white-space:normal;overflow-wrap:anywhere}
+.shortcuts-list dd{margin:0;color:var(--dim);overflow-wrap:anywhere}
+.shortcuts-list kbd{font-family:var(--vscode-editor-font-family,ui-monospace,monospace);font-size:.88em;line-height:1.3;background:var(--box);border:1px solid var(--line);border-radius:4px;padding:1px 4px}
+.shortcuts-dialog button{min-height:28px;padding:4px 10px;border-color:var(--line)}
+@media(max-width:255px){.shortcuts-dialog{padding:10px 10px}.shortcuts-list{grid-template-columns:1fr;gap:2px}.shortcuts-list dd{margin-bottom:6px}}
+@media(forced-colors:active){.shortcuts-dialog{border:1px solid CanvasText}}
