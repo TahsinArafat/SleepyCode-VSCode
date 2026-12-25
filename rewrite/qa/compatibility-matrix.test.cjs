@@ -243,6 +243,24 @@ test('tasks roster is partial and explicitly non-enforcing; stable hooks are nev
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/tasks.cjs'"),'packaged: tasks.cjs');
 });
+test('checkpoints capture/list/restore uses preview refs and always confirms restore',()=>{
+  const ids=new Set(preview.contributes.commands.map(r=>r.command));
+  assert.ok(ids.has(current+'checkpoints'),'contributed: checkpoints');
+  const row=commands.find(r=>code(r[0])==='checkpoints');
+  assert.equal(row[1],'Partial');assert.equal(code(row[2]),'checkpoints');
+  assert.match(row[3],/modal confirmation/);assert.match(row[3],/kept indefinitely/);
+  const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
+  const ck=fs.readFileSync(path.join(root,'rewrite/host/checkpoints.cjs'),'utf8');
+  assert.ok(h.includes('sleepycoderust.checkpoints'),'registered: checkpoints');
+  assert.ok(ck.includes("REF_PREFIX = 'refs/sleepycoderust/checkpoints/'"),'preview ref namespace');
+  assert.ok(!ck.includes('refs/sleepycode/checkpoints'),'must not reuse stable checkpoint refs');
+  assert.ok(ck.includes("'write-tree'")&&ck.includes("'update-ref'"),'temp-index capture');
+  assert.ok(ck.includes("'apply', '--binary'"),'patch restore');
+  assert.ok(ck.includes('Restore checkpoint'),'modal restore confirmation');
+  assert.ok(ck.includes('trustedRoot'),'trusted local workspace only');
+  const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
+  assert.ok(pkg.includes("'rewrite/host/checkpoints.cjs'"),'packaged: checkpoints.cjs');
+});
 test('distinct edition does not contribute any stable command, view, setting or keybinding context',()=>{
   assert.equal(preview.publisher+'.'+preview.name,'TahsinArafat.sleepycode-rust-preview');
   const c=preview.contributes;

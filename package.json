@@ -172,6 +172,10 @@
       {
         "command": "sleepycoderust.tasks",
         "title": "SleepyCode Rust: Tasks"
+      },
+      {
+        "command": "sleepycoderust.checkpoints",
+        "title": "SleepyCode Rust: Checkpoints"
       }
     ],
     "keybindings": [

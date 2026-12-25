@@ -308,3 +308,25 @@ untouched), nothing is scheduled, and choosing a row starts nothing. This is
 deliberately honest partial parity: stable enforces hooks in-process around
 its tool loop, and the preview has no tool surface or scheduler to gate. No
 real account, installer or live editor was used in this run.
+
+## Checkpoints (local source)
+
+The offline Rust suite passed **73 tests**. Node host tests passed **245 tests**
+(including 5 checkpoints unit tests against real temporary Git repositories
+and the Controller single-flight test) and the compatibility matrix **15
+tests**; the real-worker journeys passed **4 tests** and the private-history
+journey **7 tests**. The Chromium panel suite passed **592 checks**. The
+signed-out host probe still sent one **378-byte** state frame with no child
+start, storage write, fetch, watcher or secret read, and a 9,200-byte shell.
+The `host-native` fixture passed with the real release worker.
+
+The preview now contributes `sleepycoderust.checkpoints`: explicit-command
+capture (temporary index, `write-tree`, ref under
+`refs/sleepycoderust/checkpoints/*`), bounded listing (25 rows, tree refs
+carry no creatordate so rows never invent a timestamp), and restore of a
+picked tree only after modal confirmation (current-vs-target diff applied as
+a binary patch). Stable's per-turn capture, transcript file snapshots and
+30-day prune are not ported — preview refs are kept indefinitely and the
+listing says so. All git runs use fixed argv, a sanitized environment, a 30s
+timeout and a 4 MiB output cap in one trusted local folder. No real
+repository, installer or live editor was used in this run.

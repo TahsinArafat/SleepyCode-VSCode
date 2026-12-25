@@ -388,6 +388,17 @@ class Controller {
       if(this.isPresentation(epoch))this.error='The tasks roster could not be opened.';this.post();
     }finally{if(this.tasksRun?.epoch===epoch)this.tasksRun=null;}
   }
+  async openCheckpoints(){
+    if(this._disposed||this.checkpointsRun)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    this.checkpointsRun={epoch,view:initialView};
+    try{
+      await require('./checkpoints.cjs').showCheckpoints(this.v,{signal:this.privacyAbort.signal,spawn:this.deps.gitSpawn,
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.checkpointsRun?.epoch===epoch});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='Checkpoints could not be opened.';this.post();
+    }finally{if(this.checkpointsRun?.epoch===epoch)this.checkpointsRun=null;}
+  }
   post(extra={}){
     if(this.syncPrivacy())extra={};
     this.fileRefs?.invalidate();this.filePlans?.invalidate();
@@ -670,6 +681,7 @@ function activate(c) {
   reg('sleepycoderust.agents',()=>h.openAgents());
   reg('sleepycoderust.worktrees',()=>h.openWorktrees());
   reg('sleepycoderust.tasks',()=>h.openTasks());
+  reg('sleepycoderust.checkpoints',()=>h.openCheckpoints());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
 }
 module.exports={activate,deactivate(){},Controller,selectionOf,isCurrent};

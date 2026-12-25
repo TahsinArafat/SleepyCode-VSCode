@@ -352,3 +352,26 @@ test('Controller Tasks command is presentation-scoped, single-flight, and enforc
   assert.ok(!h.job,'roster alone starts no run');
   h.dispose();
 });
+test('Controller Checkpoints command is presentation-scoped and single-flight',async()=>{
+  const picks=[],infos=[];
+  const v={version:'1.99.0',env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:'/fixture/repo',toString:()=>'file:///fixture/repo'}}],getConfiguration:()=>({get:(k,f)=>f})},
+    window:{state:{focused:false},showInformationMessage:async m=>{infos.push(m);},showQuickPick:async items=>{picks.push(items);return undefined;},showWarningMessage:async()=>undefined}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
+  let gitCalls=0;
+  const fakeSpawn=()=>{
+    gitCalls++;
+    const {EventEmitter}=require('node:events'),{PassThrough}=require('node:stream');
+    const child=new EventEmitter();
+    child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();
+    child.kill=()=>{};
+    process.nextTick(()=>{child.stdout.end();child.emit('close',128);});
+    return child;
+  };
+  const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined},gitSpawn:fakeSpawn});
+  h.syncPrivacy=()=>false;
+  await Promise.all([h.openCheckpoints(),h.openCheckpoints()]);
+  assert.equal(picks.length,0,'non-repository explains instead of picking');
+  assert.match(infos.at(-1),/not a Git repository/);
+  assert.equal(h.checkpointsRun,null);
+  h.dispose();
+});
