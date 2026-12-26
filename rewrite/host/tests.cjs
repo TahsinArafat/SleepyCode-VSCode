@@ -452,6 +452,38 @@ test('preview hooks gate sends and edits in private mode only',async()=>{
   assert.equal(h.notice,'Turn finished (hook).');
   h.dispose();
 });
+test('scheduled runner uses the normal send path and skips while busy or non-private',async()=>{
+  const sends=[];
+  const worker={dead:false,close(){},request:async(op,fields)=>{
+    if(op==='begin'){sends.push(fields.text);return{turn:1,state:{entries:[{role:'user',text:fields.text}],omitted:0},messages:[{role:'system',content:'s'},{role:'user',content:fields.text}]};}
+    if(op==='finish')return{state:{entries:[{role:'user',text:'u'},{role:'assistant',text:'ok'}],omitted:0}};
+    throw Error('unexpected '+op);
+  }};
+  const v={env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:'/fictional/project',toString:()=>'file:///fictional/project'}}],
+    getConfiguration:()=>({get:(k,f)=>f})},
+    window:{state:{focused:true},showInformationMessage:async()=>{},showWarningMessage:async()=>undefined}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/fictional/storage'},extensionPath:'',extensionUri:{fsPath:'/fictional'},globalState:{get:(k,d)=>d,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,d)=>d},subscriptions:[]};
+  const account={snapshot:()=>({status:'signedIn',model:'fixture/model'}),binding:()=>({}),ready:async()=>{},dispose(){},credentials:async()=>({apiKey:'fixture-token',model:'fixture/model'})};
+  const bridge={Bridge:class{constructor(){return worker;}},inference:async()=>({text:'fixture reply'}),executable:()=>'/never'};
+  const h=new Controller(ctx,v,{account,bridge,bin:'/never'});
+  h.syncPrivacy=()=>false;h.view={visible:true,webview:{postMessage:async()=>true}};
+  h.worker=worker;h.boot=async()=>worker;
+  const task={id:'t1',name:'Morning',prompt:'summarize the fixture status',enabled:true};
+
+  h.historyMode='sessionOnly';
+  assert.equal(await h.runScheduledTask(task),false,'session-only never runs scheduled prompts');
+  assert.deepEqual(sends,[]);
+
+  h.historyMode='private';
+  assert.equal(await h.runScheduledTask(task),true,'private mode admits through the normal path');
+  assert.deepEqual(sends,['summarize the fixture status']);
+
+  h.job={abort:new AbortController(),id:'busy',epoch:h.historyEpoch};
+  assert.equal(await h.runScheduledTask(task),false,'busy host skips instead of queueing');
+  assert.equal(sends.length,1);
+  h.job=null;
+  h.dispose();
+});
 test('project memory injects on send only when enabled and trusted, and never persists into state',async()=>{
   const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-mem-send-')));
   try{
@@ -550,7 +582,7 @@ test('Controller Worktrees command is presentation-scoped and single-flight',asy
 test('Controller Tasks command is presentation-scoped, single-flight, and starts no run',async()=>{
   const picks=[];
   const v={version:'1.99.0',env:{},workspace:{isTrusted:false,workspaceFolders:[],getConfiguration:()=>({get:(k,f)=>f})},
-    window:{state:{focused:false},showInformationMessage:async()=>{},showQuickPick:async items=>{picks.push(items);return items[0];},showInputBox:async()=>undefined,showWarningMessage:async()=>undefined}};
+    window:{state:{focused:false},showInformationMessage:async()=>{},showQuickPick:async items=>{picks.push(items);return undefined;},showInputBox:async()=>undefined,showWarningMessage:async()=>undefined}};
   const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
   const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined}});
   h.syncPrivacy=()=>false;

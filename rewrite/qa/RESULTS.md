@@ -555,3 +555,30 @@ Enforcement remains Partial only in that there is no tool loop to gate.
 Two full-suite runs were interrupted by the machine's disk filling to
 100% (ENOSPC in pre-existing storage suites); after freeing this session's
 own build artifacts, all suites passed cleanly. No live editor was used.
+
+## Preview scheduler (local source)
+
+The offline Rust suite passed **77 tests**. Node host tests passed **315
+tests** (host plus compatibility matrix, including scheduler math/store/tick
+unit tests and a controller test proving private-mode-only, single-flight
+scheduled sends). The real-worker journeys passed (account 4, attachments
+14, file-edits 14, history 7, private-history 7); the `host-native` fixture
+passed with the real release worker. The Chromium panel suite passed
+**592 checks**. The signed-out host probe still sent one **378-byte** state
+frame with no child start, storage write, fetch, watcher or secret read —
+the 30-second timer arms only when the chat view first resolves and stops
+on privacy-scope change and dispose.
+
+Preview-owned scheduled tasks (`sleepycoderust.scheduledTasks`, never
+stable's key) now run from the host: interval (≥60s), daily-UTC and once
+schedules with stable's persisted shape, managed (create/enable/disable/
+delete/run-now) from the new `sleepycoderust.scheduler` picker reachable
+from Tasks. Due tasks send through the ordinary single-flight send path
+(hook gates, usage log, checkpoints all apply); a busy host skips and logs
+the task instead of queueing, and session-only/locked modes never run
+prompts. Cron is deliberately not offered (stable's 5-field subset is
+labelled unavailable rather than half-parsed), and `agentId` is stored but
+not applied — unlike stable, which also never routes scheduled tasks by
+agent. This closes the last Partial command surface; remaining gaps are
+the deliberately unported stable systems listed in the compatibility
+matrix. No live editor or real timer run was used.

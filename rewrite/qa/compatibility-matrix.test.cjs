@@ -295,6 +295,13 @@ test('tasks roster manages preview-owned hooks enforced at real preview points',
   assert.ok(pkg.includes("'rewrite/host/tasks.cjs'"),'packaged: tasks.cjs');
   assert.ok(pkg.includes("'rewrite/host/hooks.cjs'"),'packaged: hooks.cjs');
   assert.ok(pkg.includes("'rewrite/host/hook-enforcement.cjs'"),'packaged: hook-enforcement.cjs');
+  assert.ok(pkg.includes("'rewrite/host/scheduler.cjs'"),'packaged: scheduler.cjs');
+  assert.ok(h.includes('sleepycoderust.scheduler'),'registered: scheduler');
+  const sc=fs.readFileSync(path.join(root,'rewrite/host/scheduler.cjs'),'utf8');
+  assert.ok(sc.includes("TASKS_KEY = 'sleepycoderust.scheduledTasks'"),'preview task key');
+  assert.ok(!sc.includes("'sleepycode.scheduledTasks'"),'must not read the stable task key');
+  assert.ok(sc.includes("kind:'cron'")===false||sc.includes('deliberately NOT implemented'),'cron honestly not offered');
+  assert.ok(sc.includes('sleepycoderust.scheduledTasks'),'preview-owned storage');
 });
 test('checkpoints capture/list/restore uses preview refs and always confirms restore',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));

@@ -56,7 +56,7 @@ class Controller {
     const scope=privateOK?id:undefined,binding=signed?(identity||a):undefined;
     if(mode===this.historyMode&&scope===this.privateId&&workspace===(this.privateWorkspace??null)&&binding===this.sessionBinding)return false;
     const retained=this.space;this.privacyAbort.abort();this.privacyAbort=new AbortController();
-    this.draftCheck?.finish(true);this.historyRun?.abort.abort();this.historyRun=null;this.dropIndex();
+    this.draftCheck?.finish(true);this.historyRun?.abort.abort();this.historyRun=null;this.dropIndex();this.schedulerInstance?.stop();
     this.job?.abort.abort();this.job=null;this.killCore();this.fileRefs?.clear();this.filePlans?.clear();
     this.closePeek?.();this.closePeek=null;this.threadBook?.dispose();this.threadBook=undefined;this.archiveInstance=undefined;
     this.closeEditTabs?.();this.closeEditTabs=null;this.previewTexts.clear();this.draft='';this.selection=null;this.proposal=null;this.named=undefined;this.failedRestore=false;
@@ -372,6 +372,35 @@ class Controller {
       }catch{/* checkpoint capture is best-effort, never a chat blocker */}
       finally{this.checkpointPending--;}
     })();
+  }
+  // Scheduled-turn runner: goes through the ordinary send path (single-
+  // flight, hook gates, checkpoint/usage), so a busy host skips the task
+  // instead of queueing or overlapping. Private mode only.
+  async runScheduledTask(task){
+    if(this._disposed||!task?.prompt)return false;
+    if(this.historyMode!=='private')return false;
+    if(this.job||this.historyRun||this.applying||this.choosing||this.clearing||this.attaching)return false;
+    try{await this.send(task.prompt,this.named?.id||0);return true;}
+    catch{return false;}
+  }
+  scheduler(){
+    if(!this.schedulerInstance)this.schedulerInstance=new (require('./scheduler.cjs').Scheduler)(this);
+    return this.schedulerInstance;
+  }
+  armScheduler(){
+    try{this.scheduler().start();}catch{/* timer is best-effort */}
+  }
+  async openScheduler(){
+    if(this._disposed||this.schedulerRun)return;
+    const epoch=this.historyEpoch,initialView=this.view;
+    this.schedulerRun={epoch,view:initialView};
+    try{
+      await require('./scheduler.cjs').showScheduler(this.v,this.c.globalState,{signal:this.privacyAbort.signal,
+        stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.schedulerRun?.epoch===epoch,
+        onRunNow:task=>this.runScheduledTask(task)});
+    }catch(e){
+      if(this.isPresentation(epoch))this.error='Scheduled tasks could not be opened.';this.post();
+    }finally{if(this.schedulerRun?.epoch===epoch)this.schedulerRun=null;}
   }
   loadHooks(){
     try{return require('./hooks.cjs').loadHooks(this.c.globalState);}catch{return[];}
@@ -806,6 +835,7 @@ class Controller {
     }finally{if(this.isPresentation(epoch)){this.closeEditTabs?.();this.closeEditTabs=null;}this.previewTexts.delete(before.toString());this.previewTexts.delete(after.toString());if(current())this.applying=false;this.post();}
   }
   resolveWebviewView(view){
+    this.armScheduler();
     if(this.view&&this.view!==view){this.foldersWatch?.dispose();this.foldersWatch=undefined;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();}
     this.viewsCleanup.forEach(d=>d.dispose());this.viewsCleanup=[];this.view=view;
     const v=this.v,resource=v.Uri.joinPath(this.c.extensionUri,'rewrite','ui');
@@ -835,7 +865,7 @@ class Controller {
       if(this.view===view&&view.visible===false){this.foldersWatch?.dispose();this.foldersWatch=undefined;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.post();}else if(this.view===view){this.watchWorkspace();}
     }));
   }
-  dispose(){this._disposed=true;this.privacyAbort.abort();this.foldersWatch?.dispose();this.closeEditTabs?.();this.closeEditTabs=null;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.dropIndex();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;this.diagnostics?.dispose();}
+  dispose(){this._disposed=true;this.privacyAbort.abort();this.foldersWatch?.dispose();this.closeEditTabs?.();this.closeEditTabs=null;this.historyRun?.abort.abort();this.fileRefs?.clear();this.filePlans?.clear();this.dropIndex();this.schedulerInstance?.stop();this.accountInstance?.dispose();this.draftCheck?.finish(true);this.threadBook?.dispose();this.closePeek?.();this.closePeek=null;this.draft='';this.job?.abort.abort();this.job=null;this.killCore();this.proposal=null;this.selection=null;this.previewTexts.clear();this.viewsCleanup.forEach(d=>d.dispose());this.view=null;this.diagnostics?.dispose();}
 }
 function activate(c) {
   const h=new Controller(c);const reg=(id,fn)=>c.subscriptions.push(vscode.commands.registerCommand(id,fn));
@@ -860,6 +890,7 @@ function activate(c) {
   reg('sleepycoderust.agents',()=>h.openAgents());
   reg('sleepycoderust.worktrees',()=>h.openWorktrees());
   reg('sleepycoderust.tasks',()=>h.openTasks());
+  reg('sleepycoderust.scheduler',()=>h.openScheduler());
   reg('sleepycoderust.checkpoints',()=>h.openCheckpoints());
   reg('sleepycoderust.marketplace',()=>h.openMarketplace());
   // No secret reads, file scan, session restore, network, native process or Webview on activation.
