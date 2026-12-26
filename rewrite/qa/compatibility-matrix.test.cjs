@@ -273,22 +273,28 @@ test('worktrees list/create/remove uses fixed git argv, sanitized environment an
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/worktrees.cjs'"),'packaged: worktrees.cjs');
 });
-test('tasks roster is partial and explicitly non-enforcing; stable hooks are never imported',()=>{
+test('tasks roster manages preview-owned hooks enforced at real preview points',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));
   assert.ok(ids.has(current+'tasks'),'contributed: tasks');
   const row=commands.find(r=>code(r[0])==='tasks');
   assert.equal(row[1],'Partial');assert.equal(code(row[2]),'tasks');
-  assert.match(row[3],/not enforced/);assert.match(row[3],/starts nothing/);
+  assert.match(row[3],/enforces them honestly/);assert.match(row[3],/never read/);assert.match(row[3],/scheduler/);
   const h=fs.readFileSync(path.join(root,'rewrite/host/extension.cjs'),'utf8');
   const tk=fs.readFileSync(path.join(root,'rewrite/host/tasks.cjs'),'utf8');
+  const hk=fs.readFileSync(path.join(root,'rewrite/host/hooks.cjs'),'utf8');
+  const en=fs.readFileSync(path.join(root,'rewrite/host/hook-enforcement.cjs'),'utf8');
   assert.ok(h.includes('sleepycoderust.tasks'),'registered: tasks');
-  assert.ok(tk.includes('Not enforced'),'states non-enforcement');
   assert.ok(tk.includes('beforeTool')&&tk.includes('onAgentEnd'),'names stable hook events');
-  assert.ok(!tk.includes('sleepycode.hooks'),'must not read the stable hook key');
-  assert.ok(!tk.includes('evaluateHooks'),'must not pretend to enforce hooks');
-  assert.ok(!tk.includes('globalState'),'must not touch extension state');
+  assert.ok(!tk.includes("'sleepycode.hooks'")&&!hk.includes("'sleepycode.hooks'"),'must not read the stable hook key');
+  assert.ok(hk.includes("HOOKS_KEY = 'sleepycoderust.hooks'"),'preview hook key');
+  assert.ok(hk.includes('evaluateHooks'),'engine evaluates rules');
+  assert.ok(en.includes("GATE_EVENTS")&&en.includes("'onEdit'"),'edit gate is a real gate');
+  assert.ok(h.includes("hookGate('onMessage'")&&h.includes("hookGate('onEdit'")&&h.includes("hookGate('onAgentEnd'"),'gates wired');
+  assert.ok(h.includes("historyMode==='private'"),'enforcement is private-mode only');
   const pkg=fs.readFileSync(path.join(root,'rewrite/scripts/package.py'),'utf8');
   assert.ok(pkg.includes("'rewrite/host/tasks.cjs'"),'packaged: tasks.cjs');
+  assert.ok(pkg.includes("'rewrite/host/hooks.cjs'"),'packaged: hooks.cjs');
+  assert.ok(pkg.includes("'rewrite/host/hook-enforcement.cjs'"),'packaged: hook-enforcement.cjs');
 });
 test('checkpoints capture/list/restore uses preview refs and always confirms restore',()=>{
   const ids=new Set(preview.contributes.commands.map(r=>r.command));

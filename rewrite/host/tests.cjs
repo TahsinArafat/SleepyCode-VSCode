@@ -415,6 +415,43 @@ test('leading @agent routes a custom agent prompt as ephemeral data and strips t
   assert.equal(begins[3].agent_context,undefined,'mid-message mentions never route');
   h.dispose();
 });
+test('preview hooks gate sends and edits in private mode only',async()=>{
+  const store=new Map([['sleepycoderust.hooks',[{id:'h1',name:'Block deploy',event:'onMessage',action:'block',message:'No deploys from chat.',matcher:{contains:'deploy'},enabled:true}]]]);
+  let credentials=0,inferences=0;
+  const worker={dead:false,close(){},request:async(op,fields)=>{
+    if(op==='begin')return{turn:1,state:{entries:[{role:'user',text:fields.text}],omitted:0},messages:[{role:'system',content:'s'},{role:'user',content:fields.text}]};
+    if(op==='finish')return{state:{entries:[{role:'user',text:'u'},{role:'assistant',text:'ok'}],omitted:0}};
+    throw Error('unexpected '+op);
+  }};
+  const v={env:{},workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:'file',authority:'',fsPath:'/fictional/project',toString:()=>'file:///fictional/project'}}],
+    getConfiguration:()=>({get:(k,f)=>f})},
+    window:{state:{focused:true},showInformationMessage:async()=>{},showWarningMessage:async()=>undefined}};
+  const ctx={storageUri:{scheme:'file',fsPath:'/fictional/storage'},extensionPath:'',extensionUri:{fsPath:'/fictional'},globalState:{get:(k,d)=>store.has(k)?store.get(k):d,update:async(k,val)=>{store.set(k,val);}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,d)=>d},subscriptions:[]};
+  const account={snapshot:()=>({status:'signedIn',model:'fixture/model'}),binding:()=>({}),ready:async()=>{},dispose(){},credentials:async()=>{credentials++;return{apiKey:'fixture-token',model:'fixture/model'};}};
+  const bridge={Bridge:class{constructor(){return worker;}},inference:async()=>{inferences++;return{text:'fixture reply'};},executable:()=>'/never'};
+  const h=new Controller(ctx,v,{account,bridge,bin:'/never'});
+  h.syncPrivacy=()=>false;h.view={visible:true,webview:{postMessage:async()=>true}};
+  h.worker=worker;h.boot=async()=>worker;
+
+  h.historyMode='sessionOnly';
+  await h.send('please deploy the fixture');
+  assert.equal(inferences,1,'session-only chat enforces no hooks and reads no store');
+
+  h.historyMode='private';
+  await h.send('please deploy the fixture');
+  assert.match(h.error,/Blocked by a preview hook/);
+  assert.equal(inferences,1,'blocked turn never reaches inference');
+
+  await h.send('summarize the fixture');
+  assert.equal(inferences,2,'non-matching turn proceeds');
+
+  // Warn lifecycle notice surfaces without cancelling.
+  store.set('sleepycoderust.hooks',[{id:'h2',name:'Note endings',event:'onAgentEnd',action:'warn',message:'Turn finished (hook).',enabled:true}]);
+  await h.send('another fixture question');
+  assert.equal(inferences,3);
+  assert.equal(h.notice,'Turn finished (hook).');
+  h.dispose();
+});
 test('project memory injects on send only when enabled and trusted, and never persists into state',async()=>{
   const d=await realpath(await mkdtemp(path.join(os.tmpdir(),'sleepy-mem-send-')));
   try{
@@ -510,16 +547,16 @@ test('Controller Worktrees command is presentation-scoped and single-flight',asy
   assert.equal(h.worktreesRun,null);
   h.dispose();
 });
-test('Controller Tasks command is presentation-scoped, single-flight, and enforces nothing',async()=>{
+test('Controller Tasks command is presentation-scoped, single-flight, and starts no run',async()=>{
   const picks=[];
   const v={version:'1.99.0',env:{},workspace:{isTrusted:false,workspaceFolders:[],getConfiguration:()=>({get:(k,f)=>f})},
-    window:{state:{focused:false},showInformationMessage:async()=>{},showQuickPick:async items=>{picks.push(items);return items[0];}}};
+    window:{state:{focused:false},showInformationMessage:async()=>{},showQuickPick:async items=>{picks.push(items);return items[0];},showInputBox:async()=>undefined,showWarningMessage:async()=>undefined}};
   const ctx={storageUri:{scheme:'file',fsPath:'/tmp/fictional-store'},extensionPath:'',extensionUri:{fsPath:''},globalState:{get:(k,def)=>def,update:async()=>{}},secrets:{get:async()=>{throw Error('unexpected');}},workspaceState:{get:(k,def)=>def},subscriptions:[]};
   const h=new Controller(ctx,v,{account:{snapshot:()=>({status:'signedOut'}),ready:async()=>{},dispose(){},binding:()=>undefined}});
   h.syncPrivacy=()=>false;
   await Promise.all([h.openTasks(),h.openTasks()]);
   assert.equal(picks.length,1,'overlapping Tasks commands share one roster');
-  assert.ok(picks[0].some(r=>/Not enforced/.test(r.description)));
+  assert.ok(picks[0].some(r=>r.action==='add'||r.action==='scheduler'),'roster offers rule/scheduler actions');
   assert.equal(h.tasksRun,null);
   assert.ok(!h.job,'roster alone starts no run');
   h.dispose();

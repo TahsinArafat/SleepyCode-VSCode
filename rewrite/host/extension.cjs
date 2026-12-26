@@ -373,6 +373,40 @@ class Controller {
       finally{this.checkpointPending--;}
     })();
   }
+  loadHooks(){
+    try{return require('./hooks.cjs').loadHooks(this.c.globalState);}catch{return[];}
+  }
+  // Evaluate preview hooks for one event and map the verdict to a plan.
+  // `block`/`requireApproval` only gate gate-events (onMessage/onAgentStart/
+  // onEdit); lifecycle events produce notices. requireApproval asks modally.
+  async hookGate(eventType,fields={}){
+    let plan={proceed:true};
+    try{
+      const {evaluateHooks}=require('./hooks.cjs');
+      const {planFor}=require('./hook-enforcement.cjs');
+      const decision=evaluateHooks(this.loadHooks(),{type:eventType,...fields});
+      plan=planFor(eventType,decision);
+    }catch{return{proceed:true};}
+    if(plan.needsApproval){
+      const message=plan.hook?.message||'A preview hook requires approval for this action.';
+      let yes;
+      try{yes=await this.v.window.showWarningMessage(message+' Continue?',{modal:true},'Continue anyway');}
+      catch{yes=undefined;}
+      return yes==='Continue anyway'?{proceed:true}:{proceed:false,reason:'declined'};
+    }
+    if(plan.notice) this.hookNotice(plan.notice);
+    return plan;
+  }
+  hookNotice(decision){
+    try{
+      const hook=decision.hook;
+      const text=hook?.message||(hook?('Preview hook "'+hook.name+'" ('+hook.event+') fired: '+decision.action+'.'):'');
+      if(!text)return;
+      if(decision.action==='warn')this.notice=text;
+      else this.log(decision.action==='log'?'info':'warn','hook.'+decision.action,String(hook?.event||''));
+      if(decision.action==='warn')this.post();
+    }catch{/* notices never affect the turn */}
+  }
   async openUsage(){
     if(this._disposed)return;
     const epoch=this.historyEpoch,initialView=this.view;
@@ -464,7 +498,8 @@ class Controller {
     const epoch=this.historyEpoch,initialView=this.view;
     this.tasksRun={epoch,view:initialView};
     try{
-      await require('./tasks.cjs').showTasks(this.v,{signal:this.privacyAbort.signal,
+      await require('./tasks.cjs').showTasks(this.v,{signal:this.privacyAbort.signal,store:this.c.globalState,
+        onScheduler:()=>this.openScheduler(),
         stillCurrent:()=>this.isPresentation(epoch)&&this.view===initialView&&this.tasksRun?.epoch===epoch});
     }catch(e){
       if(this.isPresentation(epoch))this.error='The tasks roster could not be opened.';this.post();
@@ -596,6 +631,16 @@ class Controller {
     const job={abort:new AbortController(),id:crypto.randomUUID(),epoch:this.historyEpoch,agentContext};this.job=job;this.post();
     const current=()=>this.isPresentation(job.epoch)&&this.job===job;
     try{
+      // Preview hook gate (private mode only): onMessage may block the turn
+      // before any credential is read or request is made.
+      if(this.historyMode==='private'){
+        const gate=await this.hookGate('onMessage',{text});
+        if(!current())return;
+        if(!gate.proceed){
+          this.error=gate.reason==='declined'?'Hook approval declined. Nothing was sent.':'Blocked by a preview hook rule. Nothing was sent.';
+          return;
+        }
+      }
       await this.load();if(!current())return;
       if(expectedId!==(this.named?.id||0)){this.error='Conversation changed; your request was not sent.';return;}
       if(this.failedRestore){this.error='Choose an available conversation before sending.';return;}
@@ -669,6 +714,14 @@ class Controller {
         fs.clear();
       }
       job.turn=begin.turn;if(this.draft===text)this.draft='';this.setState(begin.state);this.selection=null;this.persist();this.appendArchive('user',routedText);this.post();
+      if(this.historyMode==='private'){
+        const startGate=await this.hookGate('onAgentStart',{text:routedText});
+        if(!current())return;
+        if(!startGate.proceed){
+          this.error=startGate.reason==='declined'?'Hook approval declined. The turn was cancelled before inference.':'Blocked by a preview hook rule. The turn was cancelled before inference.';
+          return;
+        }
+      }
       job.startedAt=Date.now();job.requestChars=begin.messages.reduce((n,m)=>n+(typeof m?.content==='string'?m.content.length:0),0);
       const b=this.deps.bridge||require('./bridge.cjs');
       const inferred=await b.inference(this.deps.bin||b.executable(this.c.extensionPath),
@@ -705,6 +758,7 @@ class Controller {
       this.notify({subtitle:'Reply ready',message:this.named?('Reply finished in '+this.named.name+'.'):'Reply finished.',kind:'info'});
       this.recordTurnUsage(job,model,reply,text);
       this.captureTurnCheckpoint(job);
+      if(this.historyMode==='private')await this.hookGate('onAgentEnd',{text:storedReply});
     }catch(e){
       if(!current())return;
       this.killCore();
@@ -729,6 +783,12 @@ class Controller {
     const before=v.Uri.parse('sleepycode-edit-preview:/'+uid+'/before'),after=v.Uri.parse('sleepycode-edit-preview:/'+uid+'/after');
     try{
       if(!isCurrent(v,p.selection)){this.proposal=null;this.notice='The original document changed; this edit cannot be applied.';return;}
+      if(this.historyMode==='private'){
+        const filePath=p.selection.doc.uri?.fsPath||p.selection.doc.uri?.path||'';
+        const gate=await this.hookGate('onEdit',{path:filePath,text:p.text});
+        if(!current()||this.proposal!==p)return;
+        if(!gate.proceed){this.proposal=null;this.notice=gate.reason==='declined'?'Hook approval declined. The edit was not applied.':'Blocked by a preview hook rule. The edit was not applied.';return;}
+      }
       const closeOwn=()=>{const groups=v.window.tabGroups;if(!groups?.all||typeof groups.close!=='function')return;
         for(const g of groups.all)for(const tab of g.tabs||[]){const i=tab.input;if(i?.original?.toString()===before.toString()&&i?.modified?.toString()===after.toString())Promise.resolve(groups.close(tab,true)).catch(()=>{});}};
       this.closeEditTabs=closeOwn;this.previewTexts.set(before.toString(),p.selection.text);this.previewTexts.set(after.toString(),p.text);

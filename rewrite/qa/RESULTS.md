@@ -529,3 +529,29 @@ tools). One full-suite run hit a pre-existing environment fault — the
 machine's disk at 100% free space failing the threads quota test with
 `StorageFull`; after freeing this session's own cargo artifacts the suite
 passed cleanly. No live editor was used.
+
+## Preview hook enforcement (local source)
+
+The offline Rust suite passed **77 tests**. Node host tests passed **308
+tests** (host plus compatibility matrix, including hook engine/policy unit
+tests and a controller test proving private-mode-only gating). The
+real-worker journeys passed (account 4, attachments 14, file-edits 14,
+history 7, private-history 7). The Chromium panel suite passed **592
+checks**. The signed-out host probe still sent one **378-byte** state frame
+with no child start, storage write, fetch, watcher or secret read.
+
+Preview-owned hook rules (`sleepycoderust.hooks`, never stable's key) are
+now managed from the Tasks roster (create/enable/disable/delete) and
+enforced with stable's exact evaluation semantics (first block wins,
+otherwise last triggered; malformed rules dropped on load). Gates are
+private-mode only, like the usage log and custom-agent routing:
+`onMessage`/`onAgentStart` can block or approval-gate a turn before
+inference, `onEdit` vetoes applying a reviewed replacement, and
+`onAgentEnd` surfaces warn/log notices. `beforeTool`/`afterTool`/`onCommand`
+have no preview surface to gate and are notice-only — labelled as such.
+`requireApproval` asks modally (stronger than stable, which never blocks
+on it). Session-only and locked chat enforce nothing and read no store.
+Enforcement remains Partial only in that there is no tool loop to gate.
+Two full-suite runs were interrupted by the machine's disk filling to
+100% (ENOSPC in pre-existing storage suites); after freeing this session's
+own build artifacts, all suites passed cleanly. No live editor was used.
